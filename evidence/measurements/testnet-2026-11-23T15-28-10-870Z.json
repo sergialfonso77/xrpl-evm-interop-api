@@ -1,0 +1,73 @@
+{
+  "label": "testnet",
+  "at": "2026-11-23T15:28:10.864Z",
+  "executions": 10,
+  "xrplUrl": "wss://s.altnet.rippletest.net:51233",
+  "evmUrl": "https://rpc.testnet.xrplevm.org/",
+  "timesMs": {
+    "direct xrpl.store": {
+      "n": 10,
+      "min": 4700,
+      "median": 6396,
+      "p90": 8239,
+      "max": 8395,
+      "mean": 6762,
+      "failures": 0
+    },
+    "direct evm.store": {
+      "n": 10,
+      "min": 4398,
+      "median": 5827,
+      "p90": 8587,
+      "max": 9008,
+      "mean": 6198,
+      "failures": 0
+    },
+    "api POST /records xrpl": {
+      "n": 10,
+      "min": 6367,
+      "median": 6511,
+      "p90": 8407,
+      "max": 11135,
+      "mean": 7483,
+      "failures": 0
+    },
+    "api POST /records evm": {
+      "n": 10,
+      "min": 5350,
+      "median": 10190,
+      "p90": 16420,
+      "max": 17649,
+      "mean": 10473,
+      "failures": 0
+    },
+    "api POST /records/cross-chain": {
+      "n": 10,
+      "min": 9376,
+      "median": 12596.5,
+      "p90": 17800,
+      "max": 18865,
+      "mean": 13448,
+      "failures": 0
+    },
+    "api GET verify": {
+      "n": 10,
+      "min": 1157,
+      "median": 2529,
+      "p90": 2620,
+      "max": 2834,
+      "mean": 2332,
+      "failures": 0
+    }
+  },
+  "apiOverheadMs": {
+    "xrpl": 115,
+    "evm": 4363
+  },
+  "costXrp": {
+    "xrplStore": 0.00001299999999986312,
+    "evmStore": 0.00009292189912457616,
+    "apiPartXrplPerIteration": 0.00002599999999972624,
+    "apiPartEvmPerIteration": 0.00020525004692615312
+  }
+}

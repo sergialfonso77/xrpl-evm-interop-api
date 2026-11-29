@@ -1,0 +1,33 @@
+{
+  "account_data": {
+    "Account": "rJARKG5rvwjoRQ4SdnLy5fnycvWHcijDTi",
+    "Balance": "99999571",
+    "Flags": 0,
+    "LedgerEntryType": "AccountRoot",
+    "OwnerCount": 0,
+    "PreviousTxnID": "345046A0BF4532E5BA02688130BE5BDE21FFD056F6C0AAB972DB4F19063888DF",
+    "PreviousTxnLgrSeq": 22552939,
+    "Sequence": 22195045,
+    "index": "18191605CD66C860E3B7F3299411C40E087019BC38A8B165C44D5F27F550CE32"
+  },
+  "account_flags": {
+    "allowTrustLineClawback": false,
+    "allowTrustLineLocking": false,
+    "defaultRipple": false,
+    "depositAuth": false,
+    "disableMasterKey": false,
+    "disallowIncomingCheck": false,
+    "disallowIncomingNFTokenOffer": false,
+    "disallowIncomingPayChan": false,
+    "disallowIncomingTrustline": false,
+    "disallowIncomingXRP": false,
+    "globalFreeze": false,
+    "noFreeze": false,
+    "passwordSpent": false,
+    "requireAuthorization": false,
+    "requireDestinationTag": false
+  },
+  "ledger_hash": "D451EA96F317FE89D8C1FC4186EB7ADA12DCDFB7B14045480BD6ADB2145125FD",
+  "ledger_index": 22573432,
+  "validated": true
+}

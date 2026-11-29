@@ -1,0 +1,73 @@
+{
+  "url": "wss://s.altnet.rippletest.net:51233",
+  "saved_at": "2026-11-24T10:22:41.035Z",
+  "result": {
+    "info": {
+      "build_version": "3.5.0-rc5",
+      "complete_ledgers": "12929081-22573432",
+      "hostid": "CURD",
+      "initial_sync_duration_us": "759951352",
+      "io_latency_ms": 1,
+      "jq_trans_overflow": "204",
+      "last_close": {
+        "converge_time_s": 3.001,
+        "proposers": 6
+      },
+      "load_factor": 1,
+      "network_id": 1,
+      "peer_disconnects": "4421",
+      "peer_disconnects_resources": "4",
+      "peers": 123,
+      "ports": [
+        {
+          "port": "2459",
+          "protocol": [
+            "peer"
+          ]
+        },
+        {
+          "port": "50051",
+          "protocol": [
+            "grpc"
+          ]
+        }
+      ],
+      "pubkey_node": "n9K8mtp6bVXSamRmLw3US2mWKBc88Q1xfxu22Ltvt2hGSjGStcZ9",
+      "server_state": "full",
+      "server_state_duration_us": "50645053893",
+      "state_accounting": {
+        "connected": {
+          "duration_us": "756829708",
+          "transitions": "2"
+        },
+        "disconnected": {
+          "duration_us": "1104475",
+          "transitions": "2"
+        },
+        "full": {
+          "duration_us": "50645053893",
+          "transitions": "1"
+        },
+        "syncing": {
+          "duration_us": "2017158",
+          "transitions": "1"
+        },
+        "tracking": {
+          "duration_us": "9",
+          "transitions": "1"
+        }
+      },
+      "time": "2026-Nov-24 10:22:41.153312 UTC",
+      "uptime": 51405,
+      "validated_ledger": {
+        "age": 4,
+        "base_fee_xrp": 0.00001,
+        "hash": "D451EA96F317FE89D8C1FC4186EB7ADA12DCDFB7B14045480BD6ADB2145125FD",
+        "reserve_base_xrp": 1,
+        "reserve_inc_xrp": 0.2,
+        "seq": 22573432
+      },
+      "validation_quorum": 5
+    }
+  }
+}

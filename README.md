@@ -104,6 +104,9 @@ npm run measure -- 10 local          # 10 executions of each operation, directly
 DOTENV_CONFIG_PATH=.env.testnet npm run save-evidence   # copy of the XRPL Testnet activity of the API account
 ```
 
+The evidence of the tests reported in the thesis (record of every run, screenshots, measurements and the saved
+XRPL Testnet history) is in [`evidence/`](evidence/README.md).
+
 The interface is described in [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1). Summary:
 
 | Method | Path | Description |
