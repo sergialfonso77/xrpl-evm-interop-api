@@ -12,14 +12,14 @@
 import "dotenv/config";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { firstClient, signRequest } from "../src/http/signing.js";
 import { XrplAdapter } from "../src/adapters/xrpl.js";
 import { EvmAdapter } from "../src/adapters/evm.js";
 
 const n = Number(process.argv[2] ?? 10);
 const label = process.argv[3] ?? "run";
 const base = process.env.API_URL ?? `http://127.0.0.1:${process.env.PORT ?? 3000}`;
-const key = (process.env.API_KEYS ?? "").split(",")[0]!.trim();
+const client = firstClient(process.env.API_KEYS);
 const rows: Array<{ part: string; op: string; i: number; ms: number; ok: boolean; info: string }> = [];
 
 const xrpl = new XrplAdapter({
@@ -54,12 +54,9 @@ async function timed(part: string, op: string, i: number, fn: () => Promise<{ ok
 }
 
 async function api(method: string, path: string, body?: unknown) {
-  const headers: Record<string, string> = { "x-api-key": key, "content-type": "application/json" };
-  if (method === "POST") {
-    headers["x-timestamp"] = String(Math.floor(Date.now() / 1000));
-    headers["x-nonce"] = randomBytes(16).toString("hex");
-  }
-  const res = await fetch(base + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const raw = body ? JSON.stringify(body) : undefined;
+  const headers: Record<string, string> = { "content-type": "application/json", ...signRequest({ ...client, method, path, body: raw }) };
+  const res = await fetch(base + path, { method, headers, body: raw });
   return { status: res.status, json: (await res.json()) as Record<string, unknown> };
 }
 

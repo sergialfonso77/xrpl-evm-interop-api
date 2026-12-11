@@ -36,7 +36,7 @@ const service = new RecordService(xrpl, evm, new RecordRepository(db), {
 const app = createApp({
   service,
   db,
-  security: { apiKeys: config.API_KEYS, maxAgeSeconds: config.REQUEST_MAX_AGE_SECONDS, ratePerMinute: config.RATE_LIMIT_PER_MINUTE },
+  security: { clients: config.API_KEYS, maxAgeSeconds: config.REQUEST_MAX_AGE_SECONDS, ratePerMinute: config.RATE_LIMIT_PER_MINUTE },
 });
 
 // Pending anchors are retried periodically (Section 3.2.4).

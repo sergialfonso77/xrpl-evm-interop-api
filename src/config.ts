@@ -7,7 +7,22 @@ import { z } from "zod";
 const schema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   // Comma-separated list of API keys accepted by the API (SR1).
-  API_KEYS: z.string().min(1).transform((v) => v.split(",").map((k) => k.trim()).filter(Boolean)),
+  // Clients of the API (SR1): "id:secret,id:secret". The secret signs the requests and is never sent.
+  API_KEYS: z.string().min(1).transform((v, ctx) => {
+    const clients: Array<{ id: string; secret: string }> = [];
+    for (const entry of v.split(",").map((e) => e.trim()).filter(Boolean)) {
+      const i = entry.indexOf(":");
+      const id = i > 0 ? entry.slice(0, i) : "";
+      const secret = i > 0 ? entry.slice(i + 1) : "";
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || secret.length < 16 || clients.some((c) => c.id === id)) {
+        // The message never shows the secret.
+        ctx.addIssue({ code: "custom", message: "each entry must be id:secret, with a unique id of letters, digits, _ or - and a secret of at least 16 characters" });
+        return z.NEVER;
+      }
+      clients.push({ id, secret });
+    }
+    return clients;
+  }),
   // Maximum age of a request timestamp, in seconds (SR4).
   REQUEST_MAX_AGE_SECONDS: z.coerce.number().int().positive().default(300),
   // Write requests allowed per client and minute (SR13).

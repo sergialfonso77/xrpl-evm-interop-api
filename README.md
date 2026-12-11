@@ -118,8 +118,24 @@ The interface is described in [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1). Summ
 | GET | `/records/cross-chain/:id` | Record, state and references on both chains |
 | GET | `/records/cross-chain/:id/verify` | Compares the record with its anchor |
 
-Every request to `/records` needs `X-API-Key`. Write requests also need `X-Timestamp` (Unix seconds) and a
-unique `X-Nonce` (16–128 characters), and are limited per key and minute.
+Every request to `/records` is **signed** (SR1, SR4). Each client has an identifier and a secret, configured in
+`API_KEYS` as `id:secret,id:secret` (a secret of at least 16 characters, for example `openssl rand -hex 32`). The
+secret is never sent. Each request carries:
+
+| Header | Value |
+|---|---|
+| `X-Key-Id` | Identifier of the client |
+| `X-Timestamp` | Unix time in seconds (requests older than 5 minutes are rejected) |
+| `X-Nonce` | Unique value, 16–128 characters `[A-Za-z0-9_-]` (it can only be used once in write requests) |
+| `X-Signature` | `HMAC-SHA256(secret, METHOD + "\n" + path + "\n" + timestamp + "\n" + nonce + "\n" + sha256hex(body))`, in hexadecimal |
+
+The path includes the query string, and the body is hashed exactly as it is sent (empty for `GET`). A request whose
+body, path, time or nonce was changed after signing is rejected with 401. Write requests are limited per client and
+minute; only requests with a valid signature count. `src/http/signing.ts` (`signRequest`) signs a request in
+TypeScript, and the scripts use it.
+
+The API serves plain HTTP. In a real deployment it must run behind a reverse proxy with TLS, so that the content of
+the requests is also encrypted.
 
 With the API running, `npm run api:smoke` calls every route and prints the hash of the anchor transaction.
 
@@ -170,9 +186,8 @@ balance for the fees. If a key is compromised:
   (SR3). They are never written in the code.
 - Only test networks are used, without real funds (LR2). Nothing in the code prevents a configuration for the main
   networks, so this depends on the operator.
-- Known limitations, to be studied in the threat model (PAC4): the nonce is not signed together with the content of
-  the request; invalid requests also count for the rate limit; error messages can show details of the nodes; the API
-  trusts a single node per chain (SR7) and has no operation log yet (SR6).
+- Known limitations (threat model of PAC4): error messages can show details of the nodes; the API trusts a single
+  node per chain (SR7) and has no operation log yet (SR6). These are the next mitigations of task T4.2.
 
 ## Licence
 

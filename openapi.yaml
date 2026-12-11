@@ -1,12 +1,16 @@
 openapi: 3.1.0
 info:
   title: TFM Interoperability API
-  version: 0.4.0
+  version: 0.5.0
   summary: Common REST interface to store, retrieve and verify data on the XRP Ledger and the XRPL EVM.
   description: |
     Prototype of the UOC Master's thesis "Blockchain Network Interoperability".
-    Every request to /records needs an API key (SR1). Write requests (POST) also need a
-    timestamp and a nonce against replay (SR4) and are rate limited (SR13).
+    Every request to /records is signed (SR1, SR4). The client sends its identifier in X-Key-Id,
+    the Unix time in X-Timestamp, a unique value in X-Nonce and, in X-Signature, the hexadecimal
+    HMAC-SHA256, made with its secret, of these five lines joined with "\n": the method, the path
+    with its query string, the timestamp, the nonce and the hexadecimal SHA-256 of the body (empty
+    for GET). The secret is never sent. Requests older than five minutes are rejected, the nonce of
+    a write request can only be used once, and write requests are rate limited (SR13).
     Payloads are UTF-8 text and are hashed with SHA-256 exactly as received.
   license:
     name: MIT
@@ -14,7 +18,8 @@ info:
 servers:
   - url: http://127.0.0.1:3000
 security:
-  - apiKey: []
+  - keyId: []
+    signature: []
 paths:
   /status:
     get:
@@ -70,6 +75,8 @@ paths:
       parameters:
         - { name: chain, in: path, required: true, schema: { $ref: "#/components/schemas/Chain" } }
         - $ref: "#/components/parameters/Id"
+        - $ref: "#/components/parameters/Timestamp"
+        - $ref: "#/components/parameters/Nonce"
       responses:
         "200": { description: Record, content: { application/json: { schema: { $ref: "#/components/schemas/Record" } } } }
         "400": { $ref: "#/components/responses/Error" }
@@ -109,7 +116,10 @@ paths:
     get:
       summary: Read a cross-chain record with its state and references
       operationId: getCrossChain
-      parameters: [{ $ref: "#/components/parameters/Id" }]
+      parameters:
+        - $ref: "#/components/parameters/Id"
+        - $ref: "#/components/parameters/Timestamp"
+        - $ref: "#/components/parameters/Nonce"
       responses:
         "200": { description: Record, content: { application/json: { schema: { $ref: "#/components/schemas/CrossChainRecord" } } } }
         "400": { $ref: "#/components/responses/Error" }
@@ -122,7 +132,10 @@ paths:
     get:
       summary: Verify a cross-chain record against its anchor (FR6)
       operationId: verifyCrossChain
-      parameters: [{ $ref: "#/components/parameters/Id" }]
+      parameters:
+        - $ref: "#/components/parameters/Id"
+        - $ref: "#/components/parameters/Timestamp"
+        - $ref: "#/components/parameters/Nonce"
       responses:
         "200":
           description: Result of the verification
@@ -145,14 +158,15 @@ paths:
         "503": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
-    apiKey: { type: apiKey, in: header, name: X-API-Key }
+    keyId: { type: apiKey, in: header, name: X-Key-Id, description: "Identifier of the client (SR1)" }
+    signature: { type: apiKey, in: header, name: X-Signature, description: "HMAC-SHA256 of the request with the secret of the client, in hexadecimal (SR1, SR4)" }
   parameters:
     Timestamp: { name: X-Timestamp, in: header, required: true, description: "Unix time in seconds (SR4)", schema: { type: integer } }
-    Nonce: { name: X-Nonce, in: header, required: true, description: "Unique value per request, 16-128 characters [A-Za-z0-9_-] (SR4)", schema: { type: string, pattern: "^[A-Za-z0-9_-]{16,128}$" } }
+    Nonce: { name: X-Nonce, in: header, required: true, description: "Unique value per request, 16-128 characters [A-Za-z0-9_-]; it can only be used once in write requests (SR4)", schema: { type: string, pattern: "^[A-Za-z0-9_-]{16,128}$" } }
     Id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
   responses:
     Error:
-      description: "Error: 400 invalid input, 401 missing or invalid credentials or old timestamp, 404 not found or unknown route, 409 repeated nonce, 413 payload too large, 429 too many requests, 500 internal error, 502 integrity error, 503 chain not available"
+      description: "Error: 400 invalid input, 401 missing or invalid credentials, invalid signature or old timestamp, 404 not found or unknown route, 409 repeated nonce, 413 payload too large, 429 too many requests, 500 internal error, 502 integrity error, 503 chain not available"
       content:
         application/json:
           schema:

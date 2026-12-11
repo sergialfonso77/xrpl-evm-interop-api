@@ -4,7 +4,7 @@ import { z } from "zod";
 import { IntegrityError } from "./adapters/evm.js";
 import { PayloadTooLargeError } from "./adapters/xrpl.js";
 import { ChainError, NotFoundError, type RecordService } from "./service.js";
-import { createSecurity, sendError, type SecurityOptions } from "./http/security.js";
+import { createSecurity, sendError, type RequestWithRawBody, type SecurityOptions } from "./http/security.js";
 
 export interface AppDeps {
   service: RecordService;
@@ -24,7 +24,7 @@ const route = (fn: (req: Request, res: Response) => Promise<void>) => (req: Requ
 /** Express application: REST interface of the API (Section 3.2.3, Table of the interface). */
 export function createApp(deps: AppDeps): Express {
   const { service } = deps;
-  const { authenticate, protectWrite } = createSecurity(deps.db, deps.security);
+  const { identify, verifySignature, protectWrite } = createSecurity(deps.db, deps.security);
   const app = express();
   app.disable("x-powered-by");
 
@@ -37,10 +37,19 @@ export function createApp(deps: AppDeps): Express {
     }),
   );
 
-  // The API key is checked before the body is read, so that requests without credentials are
-  // always answered with 401 and their body is never parsed (SR1).
-  app.use("/records", authenticate);
-  app.use(express.json({ limit: "16kb" }));
+  // The client and the headers are checked before the body is read, so that requests without
+  // credentials are always answered with 401 and their body is never parsed (SR1). The parser
+  // keeps the exact bytes of the body, and then the signature is checked against them.
+  app.use("/records", identify);
+  app.use(
+    express.json({
+      limit: "16kb",
+      verify: (req, _res, buf) => {
+        (req as RequestWithRawBody).rawBody = Buffer.from(buf);
+      },
+    }),
+  );
+  app.use("/records", verifySignature);
 
   // The cross-chain routes are declared first, so that "cross-chain" is not taken as a chain name.
   app.post(

@@ -1,31 +1,38 @@
 import request from "supertest";
 import { describe, expect, it } from "vitest";
-import { randomBytes } from "node:crypto";
 import { createApp } from "../src/app.js";
 import { openDb } from "../src/store/db.js";
 import { RecordRepository } from "../src/store/records.js";
 import { RecordService } from "../src/service.js";
 import { sha256Hex } from "../src/domain/hash.js";
 import { fakeEvm, fakeXrpl } from "./helpers.js";
+import { signRequest } from "../src/http/signing.js";
 
-const KEY = "test-key-0123456789";
+const CLIENT = { id: "test-client", secret: "test-secret-0123456789" };
 
 function setup(opts: { xrpl?: ReturnType<typeof fakeXrpl>; evm?: ReturnType<typeof fakeEvm>; rate?: number; now?: () => number } = {}) {
   const db = openDb(":memory:");
   const xrpl = opts.xrpl ?? fakeXrpl();
   const evm = opts.evm ?? fakeEvm();
   const service = new RecordService(xrpl, evm, new RecordRepository(db), { lowBalance: { xrpl: 20, evm: 1 } });
-  const app = createApp({ service, db, security: { apiKeys: [KEY], maxAgeSeconds: 300, ratePerMinute: opts.rate ?? 30, now: opts.now } });
+  const app = createApp({ service, db, security: { clients: [CLIENT], maxAgeSeconds: 300, ratePerMinute: opts.rate ?? 30, now: opts.now } });
   return { app, service, xrpl, evm, db };
 }
 
-/** Headers of a write request (SR1, SR4). */
-const write = (over: Record<string, string> = {}) => ({
-  "x-api-key": KEY,
-  "x-timestamp": String(Math.floor(Date.now() / 1000)),
-  "x-nonce": randomBytes(12).toString("hex"),
-  ...over,
-});
+/** Headers of a request signed with the secret of the test client (SR1, SR4). */
+const signed = (method: string, path: string, body?: unknown, opts: { secret?: string; timestamp?: number; nonce?: string } = {}) =>
+  signRequest({
+    keyId: CLIENT.id,
+    secret: opts.secret ?? CLIENT.secret,
+    method,
+    path,
+    body: body === undefined ? "" : JSON.stringify(body),
+    timestamp: opts.timestamp,
+    nonce: opts.nonce,
+  });
+type App = ReturnType<typeof setup>["app"];
+const post = (app: App, path: string, body: object) => request(app).post(path).set(signed("POST", path, body)).send(body);
+const get = (app: App, path: string) => request(app).get(path).set(signed("GET", path));
 
 describe("GET /status (FR7, SR13)", () => {
   it("is public and reports every chain", async () => {
@@ -44,16 +51,22 @@ describe("GET /status (FR7, SR13)", () => {
   });
 });
 
-describe("authentication and replay protection (SR1, SR4, SR13)", () => {
-  it("rejects requests without a valid API key", async () => {
+describe("signed requests and replay protection (SR1, SR4, SR13)", () => {
+  const body = { chain: "evm", payload: "x" };
+  it("rejects requests without credentials or from an unknown client", async () => {
     const { app } = setup();
     expect((await request(app).get("/records/evm/123e4567-e89b-12d3-a456-426614174000")).status).toBe(401);
-    expect((await request(app).post("/records").set(write({ "x-api-key": "wrong" })).send({ chain: "evm", payload: "x" })).status).toBe(401);
+    const unknown = { ...signed("POST", "/records", body), "x-key-id": "someone-else" };
+    expect((await request(app).post("/records").set(unknown).send(body)).status).toBe(401);
   });
-  it("checks the API key before reading the body", async () => {
+  it("checks the credentials before reading the body", async () => {
     const { app } = setup();
     const res = await request(app).post("/records").set({ "content-type": "application/json" }).send("{not json");
     expect(res.status).toBe(401);
+  });
+  it("does not accept the old API key header", async () => {
+    const { app } = setup();
+    expect((await request(app).get("/records/evm/123e4567-e89b-12d3-a456-426614174000").set({ "x-api-key": CLIENT.secret })).status).toBe(401);
   });
   it("answers unknown routes with the common JSON format", async () => {
     const { app } = setup();
@@ -61,30 +74,64 @@ describe("authentication and replay protection (SR1, SR4, SR13)", () => {
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe("not_found");
   });
-  it("requires a timestamp and a nonce on writes", async () => {
+  it("requires a timestamp and a nonce", async () => {
     const { app } = setup();
-    const res = await request(app).post("/records").set({ "x-api-key": KEY }).send({ chain: "evm", payload: "x" });
+    const h = signed("POST", "/records", body);
+    const res = await request(app).post("/records").set({ "x-key-id": h["x-key-id"]!, "x-signature": h["x-signature"]! }).send(body);
     expect(res.status).toBe(400);
   });
   it("rejects an old request", async () => {
     const { app } = setup();
-    const old = String(Math.floor(Date.now() / 1000) - 3600);
-    expect((await request(app).post("/records").set(write({ "x-timestamp": old })).send({ chain: "evm", payload: "x" })).status).toBe(401);
+    const old = signed("POST", "/records", body, { timestamp: Math.floor(Date.now() / 1000) - 3600 });
+    expect((await request(app).post("/records").set(old).send(body)).status).toBe(401);
   });
   it("rejects a repeated nonce (replay)", async () => {
     const { app } = setup();
-    const headers = write();
-    expect((await request(app).post("/records").set(headers).send({ chain: "evm", payload: "x" })).status).toBe(201);
-    const replay = await request(app).post("/records").set(headers).send({ chain: "evm", payload: "x" });
+    const headers = signed("POST", "/records", body);
+    expect((await request(app).post("/records").set(headers).send(body)).status).toBe(201);
+    const replay = await request(app).post("/records").set(headers).send(body);
     expect(replay.status).toBe(409);
     expect(replay.body.error.code).toBe("repeated_nonce");
   });
+  it("rejects a request whose body was changed after signing (T3)", async () => {
+    const { app } = setup();
+    const res = await request(app).post("/records").set(signed("POST", "/records", body)).send({ chain: "evm", payload: "changed" });
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe("invalid_signature");
+  });
+  it("rejects a captured signature used with a new nonce (T4)", async () => {
+    const { app } = setup();
+    const headers = signed("POST", "/records", body);
+    expect((await request(app).post("/records").set(headers).send(body)).status).toBe(201);
+    const res = await request(app).post("/records").set({ ...headers, "x-nonce": "b".repeat(32) }).send(body);
+    expect(res.status).toBe(401);
+  });
+  it("rejects a signature made for another route", async () => {
+    const { app } = setup();
+    const created = await post(app, "/records", body);
+    const headers = signed("GET", `/records/evm/${created.body.id}`);
+    expect((await request(app).get(`/records/xrpl/${created.body.id}`).set(headers)).status).toBe(401);
+  });
+  it("rejects a signature made without the secret (T2)", async () => {
+    const { app } = setup();
+    const res = await request(app).post("/records").set(signed("POST", "/records", body, { secret: "a-guessed-secret-000" })).send(body);
+    expect(res.status).toBe(401);
+  });
   it("limits the number of writes per minute", async () => {
     const { app } = setup({ rate: 2 });
-    for (let i = 0; i < 2; i++) expect((await request(app).post("/records").set(write()).send({ chain: "evm", payload: "x" })).status).toBe(201);
-    const res = await request(app).post("/records").set(write()).send({ chain: "evm", payload: "x" });
+    for (let i = 0; i < 2; i++) expect((await post(app, "/records", body)).status).toBe(201);
+    const res = await post(app, "/records", body);
     expect(res.status).toBe(429);
     expect(res.headers["retry-after"]).toBeDefined();
+  });
+  it("does not let invalid requests use up the limit or the nonce of a client (T7)", async () => {
+    const { app } = setup({ rate: 1 });
+    const nonce = "c".repeat(32);
+    for (let i = 0; i < 3; i++) {
+      const forged = signed("POST", "/records", body, { secret: "a-guessed-secret-000", nonce });
+      expect((await request(app).post("/records").set(forged).send(body)).status).toBe(401);
+    }
+    expect((await request(app).post("/records").set(signed("POST", "/records", body, { nonce })).send(body)).status).toBe(201);
   });
 });
 
@@ -92,39 +139,39 @@ describe("records on one chain (FR1-FR4)", () => {
   it.each(["xrpl", "evm"] as const)("stores and reads a record on %s with the same format", async (chain) => {
     const { app } = setup();
     const payload = '{"temperature": 21.5}';
-    const created = await request(app).post("/records").set(write()).send({ chain, payload });
+    const created = await post(app, "/records", { chain, payload });
     expect(created.status).toBe(201);
     expect(created.body).toMatchObject({ chain, contentHash: sha256Hex(payload) });
-    const read = await request(app).get(`/records/${chain}/${created.body.id}`).set({ "x-api-key": KEY });
+    const read = await get(app, `/records/${chain}/${created.body.id}`);
     expect(read.status).toBe(200);
     expect(read.body).toMatchObject({ id: created.body.id, chain, payload, contentHash: sha256Hex(payload) });
   });
   it("validates the input", async () => {
     const { app } = setup();
-    expect((await request(app).post("/records").set(write()).send({ chain: "bitcoin", payload: "x" })).status).toBe(400);
-    expect((await request(app).post("/records").set(write()).send({ chain: "evm", payload: "" })).status).toBe(400);
-    expect((await request(app).get("/records/evm/not-a-uuid").set({ "x-api-key": KEY })).status).toBe(400);
+    expect((await post(app, "/records", { chain: "bitcoin", payload: "x" })).status).toBe(400);
+    expect((await post(app, "/records", { chain: "evm", payload: "" })).status).toBe(400);
+    expect((await get(app, "/records/evm/not-a-uuid")).status).toBe(400);
   });
   it("rejects a payload over the limit of the chain (SR2)", async () => {
     const { app } = setup();
-    const res = await request(app).post("/records").set(write()).send({ chain: "xrpl", payload: "x".repeat(513) });
+    const res = await post(app, "/records", { chain: "xrpl", payload: "x".repeat(513) });
     expect(res.status).toBe(413);
   });
   it("accepts identifiers in upper case", async () => {
     const { app } = setup();
-    const created = await request(app).post("/records").set(write()).send({ chain: "evm", payload: "x" });
-    const res = await request(app).get(`/records/evm/${String(created.body.id).toUpperCase()}`).set({ "x-api-key": KEY });
+    const created = await post(app, "/records", { chain: "evm", payload: "x" });
+    const res = await get(app, `/records/evm/${String(created.body.id).toUpperCase()}`);
     expect(res.status).toBe(200);
   });
   it("returns 404 for an unknown record or a record of the other chain", async () => {
     const { app } = setup();
-    const created = await request(app).post("/records").set(write()).send({ chain: "evm", payload: "x" });
-    expect((await request(app).get(`/records/xrpl/${created.body.id}`).set({ "x-api-key": KEY })).status).toBe(404);
-    expect((await request(app).get("/records/evm/123e4567-e89b-12d3-a456-426614174000").set({ "x-api-key": KEY })).status).toBe(404);
+    const created = await post(app, "/records", { chain: "evm", payload: "x" });
+    expect((await get(app, `/records/xrpl/${created.body.id}`)).status).toBe(404);
+    expect((await get(app, "/records/evm/123e4567-e89b-12d3-a456-426614174000")).status).toBe(404);
   });
   it("returns 503 when the chain is not available", async () => {
     const { app } = setup({ evm: fakeEvm({ down: true }) });
-    const res = await request(app).post("/records").set(write()).send({ chain: "evm", payload: "x" });
+    const res = await post(app, "/records", { chain: "evm", payload: "x" });
     expect(res.status).toBe(503);
   });
 });
@@ -133,7 +180,7 @@ describe("cross-chain operation (FR5, FR6)", () => {
   it("stores on the EVM chain, anchors the hash on the XRP Ledger and verifies it", async () => {
     const { app, xrpl } = setup();
     const payload = '{"invoice": 42}';
-    const res = await request(app).post("/records/cross-chain").set(write()).send({ payload });
+    const res = await post(app, "/records/cross-chain", { payload });
     expect(res.status).toBe(201);
     expect(res.body.state).toBe("completed");
     expect(res.body.refs.map((r: { chain: string }) => r.chain).sort()).toEqual(["evm", "xrpl"]);
@@ -141,19 +188,19 @@ describe("cross-chain operation (FR5, FR6)", () => {
     const anchor = xrpl.anchors.get(res.body.id)!.data;
     expect(anchor).toMatchObject({ hash: sha256Hex(payload), id: res.body.id, evmChainId: 1449000 });
 
-    const read = await request(app).get(`/records/cross-chain/${res.body.id}`).set({ "x-api-key": KEY });
+    const read = await get(app, `/records/cross-chain/${res.body.id}`);
     expect(read.body).toMatchObject({ payload, state: "completed" });
 
-    const verify = await request(app).get(`/records/cross-chain/${res.body.id}/verify`).set({ "x-api-key": KEY });
+    const verify = await get(app, `/records/cross-chain/${res.body.id}/verify`);
     expect(verify.status).toBe(200);
     expect(verify.body).toMatchObject({ valid: true, storedHash: sha256Hex(payload), anchoredHash: sha256Hex(payload) });
   });
 
   it("detects a record that does not match its anchor", async () => {
     const { app, evm } = setup();
-    const res = await request(app).post("/records/cross-chain").set(write()).send({ payload: "original" });
+    const res = await post(app, "/records/cross-chain", { payload: "original" });
     evm.tamper(res.body.id, "modified");
-    const verify = await request(app).get(`/records/cross-chain/${res.body.id}/verify`).set({ "x-api-key": KEY });
+    const verify = await get(app, `/records/cross-chain/${res.body.id}/verify`);
     expect(verify.body.valid).toBe(false);
     expect(verify.body.storedHash).toBe(sha256Hex("modified"));
     expect(verify.body.anchoredHash).toBe(sha256Hex("original"));
@@ -161,23 +208,23 @@ describe("cross-chain operation (FR5, FR6)", () => {
 
   it("answers 202 when the anchor cannot be written and completes it later", async () => {
     const { app, service, xrpl } = setup({ xrpl: fakeXrpl({ failAnchors: 1 }) });
-    const res = await request(app).post("/records/cross-chain").set(write()).send({ payload: "x" });
+    const res = await post(app, "/records/cross-chain", { payload: "x" });
     expect(res.status).toBe(202);
     expect(res.body.state).toBe("pending_anchor");
     expect((await request(app).get("/status")).body.warnings).toContain("1 cross-chain record(s) waiting for their anchor");
     expect(await service.retryPendingAnchors()).toBe(1);
-    const read = await request(app).get(`/records/cross-chain/${res.body.id}`).set({ "x-api-key": KEY });
+    const read = await get(app, `/records/cross-chain/${res.body.id}`);
     expect(read.body.state).toBe("completed");
     expect(xrpl.anchorsWritten).toBe(1);
   });
 
   it("never anchors a record twice when the first anchor was written but not confirmed", async () => {
     const { app, service, xrpl } = setup({ xrpl: fakeXrpl({ failAnchors: 1, anchorButReportFailure: true }) });
-    const res = await request(app).post("/records/cross-chain").set(write()).send({ payload: "x" });
+    const res = await post(app, "/records/cross-chain", { payload: "x" });
     expect(res.body.state).toBe("pending_anchor");
     await service.retryPendingAnchors();
     expect(xrpl.anchorsWritten).toBe(1);
-    const read = await request(app).get(`/records/cross-chain/${res.body.id}`).set({ "x-api-key": KEY });
+    const read = await get(app, `/records/cross-chain/${res.body.id}`);
     expect(read.body.state).toBe("completed");
   });
 
@@ -214,7 +261,7 @@ describe("cross-chain operation (FR5, FR6)", () => {
 
   it("marks the operation as failed when the EVM chain is not available", async () => {
     const { app } = setup({ evm: fakeEvm({ down: true }) });
-    const res = await request(app).post("/records/cross-chain").set(write()).send({ payload: "x" });
+    const res = await post(app, "/records/cross-chain", { payload: "x" });
     expect(res.status).toBe(503);
   });
 });
