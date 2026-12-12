@@ -55,6 +55,8 @@ const schema = z.object({
 
   // Local store (SQLite).
   DB_PATH: z.string().default("./data/api.sqlite"),
+  // Optional file for the log of the operations (SR6); it is always written to the standard output too.
+  LOG_PATH: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
 });
 
 export type Config = z.infer<typeof schema>;

@@ -6,6 +6,7 @@ import { RecordRepository } from "./store/records.js";
 import { RecordService } from "./service.js";
 import { XrplAdapter } from "./adapters/xrpl.js";
 import { EvmAdapter } from "./adapters/evm.js";
+import { createLogger, errorDetail } from "./http/logger.js";
 
 const config = loadConfig();
 if (!config.EVM_CONTRACT_ADDRESS) {
@@ -13,6 +14,7 @@ if (!config.EVM_CONTRACT_ADDRESS) {
   process.exit(1);
 }
 const db = openDb(config.DB_PATH);
+const log = createLogger(config.LOG_PATH);
 
 const xrpl = new XrplAdapter({
   wsUrl: config.XRPL_WS_URL,
@@ -37,11 +39,15 @@ const app = createApp({
   service,
   db,
   security: { clients: config.API_KEYS, maxAgeSeconds: config.REQUEST_MAX_AGE_SECONDS, ratePerMinute: config.RATE_LIMIT_PER_MINUTE },
+  log,
 });
 
 // Pending anchors are retried periodically (Section 3.2.4).
 setInterval(() => {
-  service.retryPendingAnchors().catch((e: unknown) => console.error("Retry of pending anchors failed:", e));
+  service
+    .retryPendingAnchors()
+    .then((n) => n > 0 && log({ event: "anchors_retried", completed: n }))
+    .catch((e: unknown) => log({ event: "retry_failed", error: errorDetail(e) }));
 }, config.ANCHOR_RETRY_SECONDS * 1000).unref();
 
 app.listen(config.PORT, () => {

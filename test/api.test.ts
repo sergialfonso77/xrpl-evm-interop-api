@@ -15,8 +15,9 @@ function setup(opts: { xrpl?: ReturnType<typeof fakeXrpl>; evm?: ReturnType<type
   const xrpl = opts.xrpl ?? fakeXrpl();
   const evm = opts.evm ?? fakeEvm();
   const service = new RecordService(xrpl, evm, new RecordRepository(db), { lowBalance: { xrpl: 20, evm: 1 } });
-  const app = createApp({ service, db, security: { clients: [CLIENT], maxAgeSeconds: 300, ratePerMinute: opts.rate ?? 30, now: opts.now } });
-  return { app, service, xrpl, evm, db };
+  const logs: Array<Record<string, unknown>> = [];
+  const app = createApp({ service, db, security: { clients: [CLIENT], maxAgeSeconds: 300, ratePerMinute: opts.rate ?? 30, now: opts.now }, log: (e) => logs.push(e) });
+  return { app, service, xrpl, evm, db, logs };
 }
 
 /** Headers of a request signed with the secret of the test client (SR1, SR4). */
@@ -263,5 +264,53 @@ describe("cross-chain operation (FR5, FR6)", () => {
     const { app } = setup({ evm: fakeEvm({ down: true }) });
     const res = await post(app, "/records/cross-chain", { payload: "x" });
     expect(res.status).toBe(503);
+  });
+});
+
+describe("log of the operations and error messages (SR6, T5, T6)", () => {
+  it("records who did each operation and its transactions, without secrets, signatures or content", async () => {
+    const { app, logs } = setup();
+    const body = { payload: "confidential content 123" };
+    const headers = signed("POST", "/records/cross-chain", body);
+    const res = await request(app).post("/records/cross-chain").set(headers).send(body);
+    expect(res.headers["x-request-id"]).toBeDefined();
+    const entry = logs.find((l) => l.requestId === res.headers["x-request-id"])!;
+    expect(entry).toMatchObject({ event: "request", client: CLIENT.id, method: "POST", path: "/records/cross-chain", status: 201, recordId: res.body.id, state: "completed" });
+    expect(entry.txs).toEqual(res.body.refs.map((r: { txHash: string }) => r.txHash));
+    const all = JSON.stringify(logs);
+    expect(all).not.toContain(CLIENT.secret);
+    expect(all).not.toContain(headers["x-signature"]);
+    expect(all).not.toContain("confidential content");
+  });
+  it("does not record as author a client whose signature was not valid", async () => {
+    const { app, logs } = setup();
+    const body = { chain: "evm", payload: "x" };
+    await request(app).post("/records").set(signed("POST", "/records", body, { secret: "a-guessed-secret-000" })).send(body);
+    expect(logs[0]).toMatchObject({ status: 401, client: null, claimedClient: CLIENT.id });
+  });
+  it("answers chain errors with a generic message and keeps the detail only in the log", async () => {
+    const { app, logs } = setup({ evm: fakeEvm({ down: true }) });
+    const res = await post(app, "/records", { chain: "evm", payload: "x" });
+    expect(res.status).toBe(503);
+    expect(res.body.error.message).toContain(res.headers["x-request-id"]);
+    expect(JSON.stringify(res.body)).not.toContain("ECONNREFUSED");
+    const entry = logs.find((l) => l.requestId === res.headers["x-request-id"])!;
+    expect(entry.error).toContain("ECONNREFUSED");
+    // The URL of the node may contain an access key: only its host is logged.
+    expect(entry.error).toContain("<rpc.example.org>");
+    expect(JSON.stringify(logs)).not.toContain("secret-access-key");
+  });
+  it("does not show the internal error of a chain in the public status", async () => {
+    const { app, logs } = setup({ evm: fakeEvm({ down: true }) });
+    const res = await request(app).get("/status");
+    expect(res.body.chains.find((c: { chain: string }) => c.chain === "evm")).toEqual({ chain: "evm", connected: false });
+    expect(JSON.stringify(res.body)).not.toContain("ECONNREFUSED");
+    expect(logs.some((l) => l.event === "chain_status" && String(l.error).includes("ECONNREFUSED"))).toBe(true);
+  });
+  it("gives a generic reason for a pending anchor", async () => {
+    const { app } = setup({ xrpl: fakeXrpl({ failAnchors: 1 }) });
+    const res = await post(app, "/records/cross-chain", { payload: "x" });
+    expect(res.status).toBe(202);
+    expect(res.body.lastError).toBe("The anchor could not be written yet; it will be retried");
   });
 });

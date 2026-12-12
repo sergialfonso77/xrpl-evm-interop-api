@@ -222,7 +222,10 @@ export class RecordService {
 
   private crossChainResult(id: string): CrossChainResult {
     const row = this.repo.get(id)!;
-    return { id, chain: "cross-chain", contentHash: row.contentHash, state: row.state, refs: row.refs, ...(row.lastError ? { lastError: row.lastError } : {}) };
+    // The detail of the last error stays in the local store; clients only see a generic reason (T6).
+    const reason =
+      row.state === "pending_anchor" ? "The anchor could not be written yet; it will be retried" : row.state === "failed" ? "The operation could not be completed" : undefined;
+    return { id, chain: "cross-chain", contentHash: row.contentHash, state: row.state, refs: row.refs, ...(row.lastError && reason ? { lastError: reason } : {}) };
   }
 
   /**

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: TFM Interoperability API
-  version: 0.5.0
+  version: 0.6.0
   summary: Common REST interface to store, retrieve and verify data on the XRP Ledger and the XRPL EVM.
   description: |
     Prototype of the UOC Master's thesis "Blockchain Network Interoperability".
@@ -11,6 +11,9 @@ info:
     with its query string, the timestamp, the nonce and the hexadecimal SHA-256 of the body (empty
     for GET). The secret is never sent. Requests older than five minutes are rejected, the nonce of
     a write request can only be used once, and write requests are rate limited (SR13).
+    Every response carries an X-Request-Id header. Errors of the chains (502, 503) and internal
+    errors (500) only give a generic message with this identifier; the detail is kept in the log
+    of the operations (SR6).
     Payloads are UTF-8 text and are hashed with SHA-256 exactly as received.
   license:
     name: MIT
@@ -208,7 +211,7 @@ components:
         contentHash: { $ref: "#/components/schemas/Hash" }
         state: { type: string, enum: [received, stored_on_evm, final_on_evm, anchored, completed, pending_anchor, failed] }
         refs: { type: array, items: { $ref: "#/components/schemas/TxRef" } }
-        lastError: { type: string }
+        lastError: { type: string, description: "Generic reason when the operation is pending or failed; the detail is only in the log" }
     ChainStatus:
       type: object
       required: [chain, connected]

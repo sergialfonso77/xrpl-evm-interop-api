@@ -81,6 +81,7 @@ export function createSecurity(db: Database.Database, opts: SecurityOptions) {
     if (expected.length !== received.length || !timingSafeEqual(expected, received)) {
       return sendError(res, 401, "invalid_signature", "The signature does not match the request");
     }
+    res.locals.verified = true;
     next();
   }
 

@@ -134,6 +134,14 @@ body, path, time or nonce was changed after signing is rejected with 401. Write 
 minute; only requests with a valid signature count. `src/http/signing.ts` (`signRequest`) signs a request in
 TypeScript, and the scripts use it.
 
+Every response carries an `X-Request-Id` header. Each request to `/records` leaves one JSON line in the **log of
+the operations** (SR6), on the standard output and, if `LOG_PATH` is set, also in that file: the identifier of the
+request, the client (only if its signature was valid), the method, the path, the status, the time, the identifier of
+the record and the hashes of its transactions. The log never contains secrets, signatures, private keys or the
+content of the records, and only the host of a URL. Errors of the chains (502, 503) and internal errors (500) only
+give the client a generic message with the request identifier; the detail is in the log. The public `/status` does
+not show the internal errors of the nodes.
+
 The API serves plain HTTP. In a real deployment it must run behind a reverse proxy with TLS, so that the content of
 the requests is also encrypted.
 
@@ -186,8 +194,9 @@ balance for the fees. If a key is compromised:
   (SR3). They are never written in the code.
 - Only test networks are used, without real funds (LR2). Nothing in the code prevents a configuration for the main
   networks, so this depends on the operator.
-- Known limitations (threat model of PAC4): error messages can show details of the nodes; the API trusts a single
-  node per chain (SR7) and has no operation log yet (SR6). These are the next mitigations of task T4.2.
+- Known limitations (threat model of PAC4): the API trusts a single node per chain (SR7). HMAC proves who signed a
+  request, but the API also knows the secret, so the log does not give full non-repudiation; asymmetric signatures
+  (for example Ed25519) would.
 
 ## Licence
 

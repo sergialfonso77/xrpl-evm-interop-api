@@ -20,7 +20,7 @@ export function fakeEvm(opts: { down?: boolean; max?: number; balance?: string }
     name: "evm",
     stores: 0,
     async store(id: string, payload: string): Promise<TxRef> {
-      if (opts.down) throw new Error("connect ECONNREFUSED");
+      if (opts.down) throw new Error("connect ECONNREFUSED https://rpc.example.org/v1/secret-access-key");
       if (Buffer.byteLength(payload) > (opts.max ?? 4096)) throw new PayloadTooLargeError(Buffer.byteLength(payload), opts.max ?? 4096);
       records.set(id, payload);
       adapter.stores++;
@@ -32,7 +32,8 @@ export function fakeEvm(opts: { down?: boolean; max?: number; balance?: string }
       return payload === undefined ? null : { payload, ref: ref ?? refs.get(id) };
     },
     async status() {
-      return { chain: "evm" as const, connected: !opts.down, latest: block, balance: opts.balance ?? "197.6" };
+      if (opts.down) return { chain: "evm" as const, connected: false, error: "connect ECONNREFUSED https://rpc.example.org/v1/secret-access-key" };
+      return { chain: "evm" as const, connected: true, latest: block, balance: opts.balance ?? "197.6" };
     },
     tamper(id: string, payload: string) {
       records.set(id, payload);
