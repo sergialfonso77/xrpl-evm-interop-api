@@ -272,6 +272,13 @@ export class RecordService {
         warnings.push(`Low balance on ${c.chain}: ${c.balance} XRP (warning threshold ${min} XRP)`);
       }
     }
+    // SR7: the status shows when a chain has no witness node, or when some of them do not answer.
+    for (const c of chains) {
+      if (c.witnesses === 0) warnings.push(`No witness node configured for ${c.chain}: answers of its node are not confirmed (SR7)`);
+      else if (c.witnesses !== undefined && (c.witnessesUp ?? 0) < c.witnesses) {
+        warnings.push(`${c.witnesses - (c.witnessesUp ?? 0)} of ${c.witnesses} witness node(s) of ${c.chain} not answering`);
+      }
+    }
     const pending = this.repo.pendingAnchors().length;
     if (pending > 0) warnings.push(`${pending} cross-chain record(s) waiting for their anchor`);
     return { chains, warnings };

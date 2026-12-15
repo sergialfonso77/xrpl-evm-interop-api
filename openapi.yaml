@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: TFM Interoperability API
-  version: 0.6.0
+  version: 0.7.0
   summary: Common REST interface to store, retrieve and verify data on the XRP Ledger and the XRPL EVM.
   description: |
     Prototype of the UOC Master's thesis "Blockchain Network Interoperability".
@@ -13,7 +13,9 @@ info:
     a write request can only be used once, and write requests are rate limited (SR13).
     Every response carries an X-Request-Id header. Errors of the chains (502, 503) and internal
     errors (500) only give a generic message with this identifier; the detail is kept in the log
-    of the operations (SR6).
+    of the operations (SR6). Answers of the node of each chain that matter for integrity are
+    confirmed with witness nodes of other operators; if a witness disagrees the API answers 502,
+    and if none can confirm it answers 503 (SR7, fail closed).
     Payloads are UTF-8 text and are hashed with SHA-256 exactly as received.
   license:
     name: MIT
@@ -220,4 +222,5 @@ components:
         connected: { type: boolean }
         latest: { type: integer }
         balance: { type: string, description: Balance of the API account in XRP }
-        error: { type: string }
+        witnesses: { type: integer, description: "Witness nodes configured for this chain (SR7)" }
+        witnessesUp: { type: integer, description: "Witness nodes that answered (SR7)" }

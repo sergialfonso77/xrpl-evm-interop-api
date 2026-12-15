@@ -4,6 +4,20 @@ import { z } from "zod";
  * Configuration of the API, read from environment variables (SR3: no secrets in the code).
  * Each variable is validated at start-up, so that a wrong configuration fails early.
  */
+/** A comma-separated list of URLs with the given scheme; empty or missing means an empty list. */
+const urlList = (scheme: RegExp, description: string) =>
+  z
+    .string()
+    .default("")
+    .transform((v, ctx) => {
+      const urls = v.split(",").map((u) => u.trim()).filter(Boolean);
+      if (urls.some((u) => !scheme.test(u))) {
+        ctx.addIssue({ code: "custom", message: `must be a comma-separated list of ${description}` });
+        return z.NEVER;
+      }
+      return urls;
+    });
+
 const schema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   // Comma-separated list of API keys accepted by the API (SR1).
@@ -54,6 +68,9 @@ const schema = z.object({
   EVM_FROM_BLOCK: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().nonnegative().default(0)),
 
   // Local store (SQLite).
+  // Witness nodes of other operators (SR7): comma-separated URLs; empty means no witnesses.
+  XRPL_WITNESS_URLS: urlList(/^wss?:\/\//, "WebSocket URLs (ws:// or wss://)"),
+  EVM_WITNESS_URLS: urlList(/^https?:\/\//, "HTTP URLs (http:// or https://)"),
   DB_PATH: z.string().default("./data/api.sqlite"),
   // Optional file for the log of the operations (SR6); it is always written to the standard output too.
   LOG_PATH: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),

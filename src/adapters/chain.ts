@@ -8,12 +8,15 @@ export interface ChainStatus {
   latest?: number;
   /** Balance of the API account, in the native unit (XRP), used for the low-balance warning (SR13). */
   balance?: string;
+  /** Witness nodes configured and witness nodes that answered (SR7). */
+  witnesses?: number;
+  witnessesUp?: number;
   error?: string;
 }
 
 /**
  * Common interface implemented by every chain adapter (Adapter pattern, NFR2).
- * Adding a new chain only requires a new class that implements this interface.
+ * The code that talks to each chain is in a class that implements this interface.
  */
 export interface ChainAdapter {
   readonly name: ChainName;

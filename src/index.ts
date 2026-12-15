@@ -22,6 +22,7 @@ const xrpl = new XrplAdapter({
   anchorDestination: config.XRPL_ANCHOR_DESTINATION,
   maxPayloadBytes: config.MAX_XRPL_PAYLOAD_BYTES,
   standalone: config.XRPL_STANDALONE,
+  witnessUrls: config.XRPL_WITNESS_URLS,
 });
 const evm = new EvmAdapter({
   rpcUrl: config.EVM_RPC_URL,
@@ -30,6 +31,7 @@ const evm = new EvmAdapter({
   contractAddress: config.EVM_CONTRACT_ADDRESS,
   maxPayloadBytes: config.MAX_EVM_PAYLOAD_BYTES,
   fromBlock: config.EVM_FROM_BLOCK,
+  witnessUrls: config.EVM_WITNESS_URLS,
 });
 
 const service = new RecordService(xrpl, evm, new RecordRepository(db), {
@@ -54,5 +56,6 @@ app.listen(config.PORT, () => {
   // The public addresses are printed so that they can be published (SR12).
   console.log(`API listening on port ${config.PORT}`);
   console.log(`XRP Ledger account of the API: ${xrpl.address}`);
+  console.log(`Witness nodes (SR7): XRP Ledger ${config.XRPL_WITNESS_URLS.length}, EVM ${config.EVM_WITNESS_URLS.length}`);
   console.log(`EVM account of the API: ${evm.accountAddress}; RecordStore contract: ${config.EVM_CONTRACT_ADDRESS} (chain ${config.EVM_CHAIN_ID})`);
 });

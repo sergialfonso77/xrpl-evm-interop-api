@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Interface, Wallet, keccak256, toUtf8Bytes } from "ethers";
-import { EvmAdapter, IntegrityError, RECORD_STORE_ABI, recordKey, type ProviderLike, type ReceiptLike, type RecordStoreLike } from "../src/adapters/evm.js";
+import { EvmAdapter, IntegrityError, RECORD_STORE_ABI, WitnessUnavailableError, recordKey, type EvmAdapterOptions, type EvmWitness, type ProviderLike, type ReceiptLike, type RecordStoreLike } from "../src/adapters/evm.js";
 import { PayloadTooLargeError } from "../src/adapters/xrpl.js";
 import { sha256Hex } from "../src/domain/hash.js";
 
@@ -66,9 +66,42 @@ function fakeChain(opts: { chainId?: bigint; status?: number; eventFrom?: string
 
 const baseOpts = { rpcUrl: "http://localhost:8545", privateKey: account.privateKey, chainId: 31337, contractAddress: CONTRACT, maxPayloadBytes: 4096 };
 
-function adapterWith(chain: ReturnType<typeof fakeChain>, opts: Partial<typeof baseOpts> = {}) {
-  return new EvmAdapter({ ...baseOpts, ...opts }, { provider: chain.provider, contract: chain.contract, address: account.address });
+function adapterWith(chain: ReturnType<typeof fakeChain>, opts: Partial<EvmAdapterOptions> = {}, witnesses?: EvmWitness[]) {
+  return new EvmAdapter({ ...baseOpts, ...opts }, { provider: chain.provider, contract: chain.contract, address: account.address, witnesses });
 }
+
+/**
+ * Fake witness node (SR7): it reads the same chain as the main node, but it can lie (a different
+ * record or a receipt without the event), be behind for some attempts, be down or be on another chain.
+ */
+function witness(chain: ReturnType<typeof fakeChain>, opts: { forgedRecord?: boolean; noEvent?: boolean; lateBy?: number; down?: boolean; chainId?: bigint } = {}): EvmWitness {
+  let asked = 0;
+  const late = () => asked++ < (opts.lateBy ?? 0);
+  return {
+    name: "witness.example",
+    provider: {
+      getNetwork: async () => {
+        if (opts.down) throw new Error("connection refused");
+        return { chainId: opts.chainId ?? 31337n };
+      },
+      getTransactionReceipt: async (h) => {
+        if (opts.down) throw new Error("connection refused");
+        const r = await chain.provider.getTransactionReceipt(h);
+        if (!r || late()) return null;
+        return opts.noEvent ? { ...r, logs: [] } : r;
+      },
+    },
+    contract: {
+      get: async (key) => {
+        if (opts.down) throw new Error("connection refused");
+        const [p, t, e] = await chain.contract.get(key);
+        if (!e || late()) return ["", 0n, false];
+        return [opts.forgedRecord ? "forged" : p, t, e];
+      },
+    },
+  };
+}
+const fast = { readAttempts: 3, readRetryMs: 1 };
 
 describe("EvmAdapter", () => {
   it("uses the Keccak-256 hash of the identifier as the key of the record", () => {
@@ -191,6 +224,51 @@ describe("EvmAdapter", () => {
 
   it("reports the status and the balance of the API account", async () => {
     const status = await adapterWith(fakeChain()).status();
-    expect(status).toEqual({ chain: "evm", connected: true, latest: 100, balance: "5.0" });
+    expect(status).toEqual({ chain: "evm", connected: true, latest: 100, balance: "5.0", witnesses: 0, witnessesUp: 0 });
+  });
+
+  describe("witness nodes (SR7)", () => {
+    it("reports a record as stored only when a witness confirms its transaction", async () => {
+      const chain = fakeChain();
+      chain.track("rec-1");
+      await expect(adapterWith(chain, fast, [witness(chain)]).store("rec-1", "{}")).resolves.toMatchObject({ chain: "evm" });
+    });
+    it("rejects a transaction whose event a witness does not see (a lying main node)", async () => {
+      const chain = fakeChain();
+      chain.track("rec-1");
+      await expect(adapterWith(chain, fast, [witness(chain, { noEvent: true })]).store("rec-1", "{}")).rejects.toBeInstanceOf(IntegrityError);
+    });
+    it("rejects a record when a witness holds a different one", async () => {
+      const chain = fakeChain();
+      chain.track("rec-1");
+      const ref = await adapterWith(chain, fast, [witness(chain)]).store("rec-1", '{"a":1}');
+      const reader = adapterWith(chain, fast, [witness(chain, { forgedRecord: true })]);
+      await expect(reader.get("rec-1", ref)).rejects.toBeInstanceOf(IntegrityError);
+      await expect(reader.get("rec-1")).rejects.toBeInstanceOf(IntegrityError);
+    });
+    it("waits for a witness that is behind", async () => {
+      const chain = fakeChain();
+      chain.track("rec-1");
+      await expect(adapterWith(chain, fast, [witness(chain, { lateBy: 2 })]).store("rec-1", "{}")).resolves.toBeDefined();
+    });
+    it("fails closed when no witness can confirm, and accepts one confirmation out of several witnesses", async () => {
+      const chain = fakeChain();
+      chain.track("rec-1");
+      chain.track("rec-2");
+      const a = adapterWith(chain, fast, [witness(chain), witness(chain, { down: true })]);
+      await expect(a.store("rec-1", "{}")).resolves.toBeDefined();
+      const b = adapterWith(chain, fast, [witness(chain, { lateBy: 100 })]);
+      await expect(b.store("rec-2", "{}")).rejects.toBeInstanceOf(WitnessUnavailableError);
+    });
+    it("refuses a witness of another chain", async () => {
+      const chain = fakeChain();
+      chain.track("rec-1");
+      await expect(adapterWith(chain, fast, [witness(chain, { chainId: 1n })]).store("rec-1", "{}")).rejects.toThrow(/witness node .* chain 1/);
+    });
+    it("reports the witnesses in the status", async () => {
+      const chain = fakeChain();
+      const s = await adapterWith(chain, fast, [witness(chain), witness(chain, { down: true })]).status();
+      expect(s).toMatchObject({ connected: true, witnesses: 2, witnessesUp: 1 });
+    });
   });
 });

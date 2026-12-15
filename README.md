@@ -142,6 +142,16 @@ content of the records, and only the host of a URL. Errors of the chains (502, 5
 give the client a generic message with the request identifier; the detail is in the log. The public `/status` does
 not show the internal errors of the nodes.
 
+**Witness nodes (SR7).** The API trusts the node of each chain (`XRPL_WS_URL`, `EVM_RPC_URL`) only after a witness
+node of another operator (`XRPL_WITNESS_URLS`, `EVM_WITNESS_URLS`) gives the same answer. This is checked before a
+record is reported as stored (and before an EVM record is anchored), and when a record or an anchor is read: the
+transaction must exist, be successful and carry the same memo or event, and the contract must hold the same record.
+A witness that does not have the data yet is asked again; a different answer is rejected with 502 (`integrity_error`).
+If no witness can confirm, the API answers 503: it fails closed, so availability depends on the witnesses. One
+confirmation is enough when several witnesses are configured. Witnesses should belong to different operators; for the
+test networks, for example, `wss://testnet.xrpl-labs.com` (XRPL Labs) and `https://rpc.exrp-testnet.posthuman.digital/evm`
+(Posthuman). Without witnesses, the API works as before and `/status` shows a warning.
+
 The API serves plain HTTP. In a real deployment it must run behind a reverse proxy with TLS, so that the content of
 the requests is also encrypted.
 
@@ -194,7 +204,8 @@ balance for the fees. If a key is compromised:
   (SR3). They are never written in the code.
 - Only test networks are used, without real funds (LR2). Nothing in the code prevents a configuration for the main
   networks, so this depends on the operator.
-- Known limitations (threat model of PAC4): the API trusts a single node per chain (SR7). HMAC proves who signed a
+- Known limitations (threat model of PAC4): with witness nodes, a false answer is only accepted if the main node and
+  every witness that answers agree on it. HMAC proves who signed a
   request, but the API also knows the secret, so the log does not give full non-repudiation; asymmetric signatures
   (for example Ed25519) would.
 

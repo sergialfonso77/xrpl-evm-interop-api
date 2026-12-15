@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { Wallet, type Client } from "xrpl";
-import { PayloadTooLargeError, XrplAdapter } from "../src/adapters/xrpl.js";
+import { Wallet, decode, hashes, type Client } from "xrpl";
+import { PayloadTooLargeError, XrplAdapter, type XrplWitness } from "../src/adapters/xrpl.js";
+import { IntegrityError, WitnessUnavailableError } from "../src/adapters/errors.js";
 
 const api = Wallet.generate();
 const dest = Wallet.generate();
@@ -15,7 +16,12 @@ function fakeClient(opts: { result?: string } = {}) {
     disconnect: async () => {},
     autofill: async (tx: Record<string, unknown>) => ({ ...tx, Fee: "12", Sequence: 1, LastLedgerSequence: ledger + 20 }),
     submit: async () => ({ result: { engine_result: "tesSUCCESS" } }),
-    submitAndWait: async (blob: string) => ({ result: { validated: true, ledger_index: ledger, meta: { TransactionResult: opts.result ?? "tesSUCCESS" }, blob } }),
+    submitAndWait: async (blob: string) => {
+      // The submitted transaction is kept, as a node would, so that witnesses can be asked about it.
+      const hash = hashes.hashSignedTx(blob);
+      txs.set(hash, { ...(decode(blob) as Record<string, unknown>), hash, ledger_index: ledger, meta: { TransactionResult: opts.result ?? "tesSUCCESS" } });
+      return { result: { validated: true, ledger_index: ledger, meta: { TransactionResult: opts.result ?? "tesSUCCESS" }, blob } };
+    },
     request: async (req: Record<string, unknown>) => {
       switch (req.command) {
         case "ledger_accept":
@@ -51,6 +57,30 @@ function fakeClient(opts: { result?: string } = {}) {
 }
 
 const baseOpts = { wsUrl: "ws://localhost:6006", seed: api.seed!, anchorDestination: dest.classicAddress, maxPayloadBytes: 512 };
+
+/**
+ * Fake witness node (SR7). It answers "tx" from the transactions of the main node, optionally
+ * changed (a lying node) or after some attempts (an outdated node).
+ */
+function witness(source: Map<string, Record<string, unknown>>, opts: { change?: (t: Record<string, unknown>) => Record<string, unknown>; lateBy?: number; down?: boolean } = {}): XrplWitness {
+  let asked = 0;
+  return {
+    name: "witness.example",
+    client: {
+      isConnected: () => true,
+      connect: async () => {},
+      request: (async (req: Record<string, unknown>) => {
+        if (opts.down) throw new Error("connection refused");
+        if (req.command === "server_info") return { result: {} };
+        const t = source.get(req.transaction as string);
+        if (!t || asked++ < (opts.lateBy ?? 0)) return { result: { validated: false } };
+        const shown = opts.change ? opts.change(t) : t;
+        return { result: { ...shown, validated: true, meta: shown.meta ?? { TransactionResult: "tesSUCCESS" } } };
+      }) as unknown as Client["request"],
+    },
+  };
+}
+const fast = { ...baseOpts, readAttempts: 3, readRetryMs: 1 };
 
 describe("XrplAdapter", () => {
   it("rejects payloads over the limit (SR2)", async () => {
@@ -151,5 +181,44 @@ describe("walletFromSeed", () => {
   it("keeps Ed25519 seeds", async () => {
     const { walletFromSeed } = await import("../src/adapters/xrpl.js");
     expect(walletFromSeed(api.seed!).classicAddress).toBe(api.classicAddress);
+  });
+
+  describe("witness nodes (SR7)", () => {
+    it("reports a record as stored only when a witness confirms its transaction", async () => {
+      const { client, txs } = fakeClient();
+      const ref = await new XrplAdapter(fast, client, [witness(txs)]).store("id-1", "hello");
+      expect(txs.has(ref.txHash)).toBe(true);
+    });
+    it("rejects the transaction when a witness gives a different answer (a lying node)", async () => {
+      const { client, txs } = fakeClient();
+      const { encodeRecordMemo } = await import("../src/adapters/xrplMemo.js");
+      const liar = witness(txs, { change: (t) => ({ ...t, Memos: [encodeRecordMemo("id-1", "something else")] }) });
+      await expect(new XrplAdapter(fast, client, [liar]).store("id-1", "hello")).rejects.toBeInstanceOf(IntegrityError);
+    });
+    it("rejects a record read from a node whose answer a witness does not confirm", async () => {
+      const { client, txs } = fakeClient();
+      const { encodeRecordMemo } = await import("../src/adapters/xrplMemo.js");
+      txs.set("H1", { hash: "H1", Account: api.classicAddress, Memos: [encodeRecordMemo("id-9", "data")], ledger_index: 12 });
+      const liar = witness(txs, { change: (t) => ({ ...t, meta: { TransactionResult: "tecUNFUNDED_PAYMENT" } }) });
+      await expect(new XrplAdapter(fast, client, [liar]).get("id-9")).rejects.toBeInstanceOf(IntegrityError);
+    });
+    it("waits for a witness that is behind", async () => {
+      const { client, txs } = fakeClient();
+      await expect(new XrplAdapter(fast, client, [witness(txs, { lateBy: 2 })]).store("id-1", "hello")).resolves.toMatchObject({ chain: "xrpl" });
+    });
+    it("fails closed when no witness can confirm", async () => {
+      const { client, txs } = fakeClient();
+      await expect(new XrplAdapter(fast, client, [witness(txs, { down: true })]).store("id-1", "hello")).rejects.toBeInstanceOf(WitnessUnavailableError);
+    });
+    it("is enough that one witness confirms, if the others do not answer", async () => {
+      const { client, txs } = fakeClient();
+      await expect(new XrplAdapter(fast, client, [witness(txs, { down: true }), witness(txs)]).store("id-1", "hello")).resolves.toBeDefined();
+    });
+    it("does not use witnesses in stand-alone mode and reports them in the status", async () => {
+      const { client, txs } = fakeClient();
+      expect(new XrplAdapter({ ...fast, standalone: true }, client, [witness(txs)]).witnessCount).toBe(0);
+      const s = await new XrplAdapter(fast, client, [witness(txs), witness(txs, { down: true })]).status();
+      expect(s).toMatchObject({ witnesses: 2, witnessesUp: 1 });
+    });
   });
 });

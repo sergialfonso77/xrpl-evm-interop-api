@@ -1,6 +1,7 @@
 import { Client, Wallet, decodeSeed, dropsToXrp, type ECDSA, type Payment, type TxResponse } from "xrpl";
 import type { ChainAdapter, ChainStatus } from "./chain.js";
 import type { TxRef } from "../domain/record.js";
+import { IntegrityError, WitnessUnavailableError } from "./errors.js";
 import { payloadSize } from "../domain/hash.js";
 import {
   XRPL_MEMOS_MAX_BYTES,
@@ -26,7 +27,28 @@ export interface XrplAdapterOptions {
   standalone?: boolean;
   /** Maximum number of account_tx pages read when a record has to be found without the local store. */
   maxHistoryPages?: number;
+  /** WebSocket URLs of witness nodes of other operators (SR7). Not used in stand-alone mode. */
+  witnessUrls?: string[];
+  /** Attempts to ask a witness that does not have a transaction yet, and wait between them (ms). */
+  readAttempts?: number;
+  readRetryMs?: number;
 }
+
+/** A witness node of the XRP Ledger (SR7): only its request method is used. */
+export interface XrplWitness {
+  name: string;
+  client: Pick<Client, "request" | "isConnected" | "connect">;
+}
+
+
+/** The memos of a transaction in a form that can be compared (field order and letter case do not matter). */
+function memoKey(memos: unknown): string {
+  return ((memos as XrplMemo[] | undefined) ?? [])
+    .map((m) => [m.Memo.MemoType, m.Memo.MemoFormat, m.Memo.MemoData].map((x) => (x ?? "").toUpperCase()).join("|"))
+    .join(";");
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Creates a wallet from a seed, using the key algorithm encoded in the seed
@@ -60,7 +82,12 @@ export class XrplAdapter implements ChainAdapter {
    */
   private writeQueue: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly opts: XrplAdapterOptions, client?: Client) {
+  private readonly witnesses: XrplWitness[];
+
+  constructor(private readonly opts: XrplAdapterOptions, client?: Client, witnesses?: XrplWitness[]) {
+    this.witnesses = opts.standalone
+      ? []
+      : (witnesses ?? (opts.witnessUrls ?? []).map((url) => ({ name: new URL(url).host, client: new Client(url) })));
     this.client = client ?? new Client(opts.wsUrl);
     this.wallet = walletFromSeed(opts.seed);
   }
@@ -138,6 +165,8 @@ export class XrplAdapter implements ChainAdapter {
     if (!result.validated || txResult !== "tesSUCCESS") {
       throw new Error(`XRPL transaction ${signed.hash} not validated or failed (${txResult ?? "unknown"})`);
     }
+    // A witness must confirm the transaction before it is reported as stored (SR7).
+    await this.confirmWithWitnesses(signed.hash, memoKey([memo]));
     return { chain: "xrpl", txHash: signed.hash, position: result.ledger_index ?? 0 };
   }
 
@@ -175,7 +204,9 @@ export class XrplAdapter implements ChainAdapter {
     await this.connect();
     if (ref?.txHash) {
       const res = await this.client.request({ command: "tx", transaction: ref.txHash });
-      return this.extractMemo(res.result as never, decode);
+      const found = this.extractMemo(res.result as never, decode);
+      if (found) await this.confirmWithWitnesses(found.ref.txHash, memoKey(this.txOf(res.result as never).Memos));
+      return found;
     }
     let marker: unknown = undefined;
     const maxPages = this.opts.maxHistoryPages ?? 10;
@@ -189,12 +220,62 @@ export class XrplAdapter implements ChainAdapter {
       const r = res.result as { transactions: Array<Record<string, unknown>>; marker?: unknown };
       for (const entry of r.transactions) {
         const found = this.extractMemo(entry as never, decode);
-        if (found) return found;
+        if (found) {
+          await this.confirmWithWitnesses(found.ref.txHash, memoKey(this.txOf(entry as never).Memos));
+          return found;
+        }
       }
       if (!r.marker) break;
       marker = r.marker;
     }
     return null;
+  }
+
+  /** Fields of a transaction, which are at the top level, in "tx" or in "tx_json" depending on the API version. */
+  private txOf(entry: Record<string, unknown>): Record<string, unknown> {
+    return (entry.tx_json ?? entry.tx ?? entry) as Record<string, unknown>;
+  }
+
+  /** Number of witness nodes configured (shown in the status, SR7). */
+  get witnessCount(): number {
+    return this.witnesses.length;
+  }
+
+  /**
+   * Asks the witness nodes to confirm a transaction of the API account (SR7; threat T14): it must
+   * be in a validated ledger, with result tesSUCCESS, sent by the API account and with the same
+   * memos. A witness that does not have it yet is asked again; a different answer is a conflict.
+   * At least one witness must confirm (fail closed). Without witnesses, nothing is checked.
+   */
+  private async confirmWithWitnesses(hash: string, memos: string): Promise<void> {
+    if (this.witnesses.length === 0) return;
+    let agreed = 0;
+    for (const w of this.witnesses) {
+      for (let i = 0; i < (this.opts.readAttempts ?? 10); i++) {
+        if (i > 0) await sleep(this.opts.readRetryMs ?? 1000);
+        let answer: string;
+        try {
+          if (!w.client.isConnected()) await w.client.connect();
+          const res = (await w.client.request({ command: "tx", transaction: hash } as never)) as { result: Record<string, unknown> };
+          const entry = res.result;
+          const tx = this.txOf(entry);
+          const meta = (entry.meta ?? entry.metaData) as { TransactionResult?: string } | undefined;
+          if (entry.validated !== true) answer = "missing";
+          else if (meta?.TransactionResult !== "tesSUCCESS") answer = `result ${meta?.TransactionResult ?? "unknown"}`;
+          else if (tx.Account !== this.wallet.classicAddress) answer = "sent by another account";
+          else if (memoKey(tx.Memos) !== memos) answer = "different memos";
+          else answer = "agree";
+        } catch {
+          answer = "missing"; // not found yet, or the witness is not reachable
+        }
+        if (answer === "agree") {
+          agreed++;
+          break;
+        }
+        if (answer !== "missing") throw new IntegrityError(`The witness node ${w.name} does not confirm transaction ${hash}: ${answer} (SR7)`);
+      }
+    }
+    if (agreed === 0) throw new WitnessUnavailableError(`No witness node could confirm transaction ${hash} (SR7)`);
   }
 
   /** Extracts a memo from a validated transaction, checking that it was sent by the API account (SR12). */
@@ -232,6 +313,19 @@ export class XrplAdapter implements ChainAdapter {
         connected: true,
         latest,
         balance: String(dropsToXrp(acc.result.account_data.Balance)),
+        witnesses: this.witnesses.length,
+        witnessesUp: (
+          await Promise.all(
+            this.witnesses.map((w) =>
+              (w.client.isConnected() ? Promise.resolve() : w.client.connect())
+                .then(() => w.client.request({ command: "server_info" } as never))
+                .then(
+                  () => true,
+                  () => false,
+                ),
+            ),
+          )
+        ).filter(Boolean).length,
       };
     } catch (e) {
       return { chain: "xrpl", connected: false, error: e instanceof Error ? e.message : String(e) };

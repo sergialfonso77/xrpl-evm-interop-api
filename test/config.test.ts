@@ -35,6 +35,12 @@ describe("loadConfig", () => {
       expect(String(e)).not.toContain("short-secret");
     }
   });
+  it("reads the witness nodes as lists of URLs and rejects a wrong scheme (SR7)", () => {
+    const c = loadConfig({ ...valid, XRPL_WITNESS_URLS: "wss://a.example, wss://b.example", EVM_WITNESS_URLS: "" } as NodeJS.ProcessEnv);
+    expect(c.XRPL_WITNESS_URLS).toEqual(["wss://a.example", "wss://b.example"]);
+    expect(c.EVM_WITNESS_URLS).toEqual([]);
+    expect(() => loadConfig({ ...valid, EVM_WITNESS_URLS: "wss://not-http.example" } as NodeJS.ProcessEnv)).toThrow(/EVM_WITNESS_URLS/);
+  });
   it("rejects a malformed private key", () => {
     expect(() => loadConfig({ ...valid, EVM_PRIVATE_KEY: "abc" } as NodeJS.ProcessEnv)).toThrow(/EVM_PRIVATE_KEY/);
   });

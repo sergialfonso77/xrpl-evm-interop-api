@@ -10,7 +10,7 @@ export const CONTRACT = "0x6fBc2efeb952602f8447640d27Ec145c8Bb83701";
 const txHash = () => "0x" + randomBytes(32).toString("hex");
 
 /** Simulated EVM chain: records in memory, optional failures and a way to tamper with a record. */
-export function fakeEvm(opts: { down?: boolean; max?: number; balance?: string } = {}) {
+export function fakeEvm(opts: { down?: boolean; max?: number; balance?: string; witnessConflict?: boolean } = {}) {
   const records = new Map<string, string>();
   /** References found by searching the logs, for reads without reference. */
   const refs = new Map<string, TxRef>();
@@ -21,6 +21,7 @@ export function fakeEvm(opts: { down?: boolean; max?: number; balance?: string }
     stores: 0,
     async store(id: string, payload: string): Promise<TxRef> {
       if (opts.down) throw new Error("connect ECONNREFUSED https://rpc.example.org/v1/secret-access-key");
+      if (opts.witnessConflict) throw new IntegrityError("The witness node witness.example does not confirm transaction 0xabc (SR7)");
       if (Buffer.byteLength(payload) > (opts.max ?? 4096)) throw new PayloadTooLargeError(Buffer.byteLength(payload), opts.max ?? 4096);
       records.set(id, payload);
       adapter.stores++;

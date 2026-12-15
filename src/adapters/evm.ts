@@ -3,6 +3,9 @@ import type { ChainAdapter, ChainStatus } from "./chain.js";
 import type { TxRef } from "../domain/record.js";
 import { payloadSize, sha256Hex } from "../domain/hash.js";
 import { PayloadTooLargeError } from "./xrpl.js";
+import { IntegrityError, WitnessUnavailableError } from "./errors.js";
+
+export { IntegrityError, WitnessUnavailableError };
 
 /** Interface of the RecordStore contract used by the API (contracts/src/RecordStore.sol). */
 export const RECORD_STORE_ABI = [
@@ -49,6 +52,15 @@ export interface RecordStoreLike {
   get(id: string): Promise<[string, bigint, boolean]>;
 }
 
+/** A witness node (SR7): a node of another operator used to confirm the answers of the main node. */
+export interface EvmWitness {
+  /** Name used in messages and in the log (the host of its URL). */
+  name: string;
+  provider: Pick<ProviderLike, "getNetwork" | "getTransactionReceipt">;
+  contract: Pick<RecordStoreLike, "get">;
+}
+
+
 export interface EvmAdapterOptions {
   rpcUrl: string;
   privateKey: string;
@@ -70,17 +82,13 @@ export interface EvmAdapterOptions {
   readAttempts?: number;
   /** Wait between those attempts, in milliseconds. */
   readRetryMs?: number;
+  /** URLs of witness nodes of other operators (SR7). Empty: only the main node is used. */
+  witnessUrls?: string[];
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** The record read from the contract does not match the hash in the event of its transaction. */
-export class IntegrityError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "IntegrityError";
-  }
-}
+
 
 /**
  * Adapter of the EVM chain (FR2). Records are stored in the RecordStore contract of the API,
@@ -96,16 +104,29 @@ export class EvmAdapter implements ChainAdapter {
   /** Writes are sent one after another, so that two transactions never get the same nonce. */
   private writeQueue: Promise<unknown> = Promise.resolve();
 
+  private readonly witnesses: EvmWitness[];
+  private readonly checkedWitnesses = new Set<EvmWitness>();
+
   constructor(
     private readonly opts: EvmAdapterOptions,
-    deps?: { provider: ProviderLike; contract: RecordStoreLike; address: string },
+    deps?: { provider: ProviderLike; contract: RecordStoreLike; address: string; witnesses?: EvmWitness[] },
   ) {
     this.contractAddress = getAddress(opts.contractAddress);
     if (deps) {
       this.provider = deps.provider;
       this.contract = deps.contract;
       this.address = getAddress(deps.address);
+      this.witnesses = deps.witnesses ?? [];
     } else {
+      // Witnesses only read: they get a provider and a read-only instance of the contract.
+      this.witnesses = (opts.witnessUrls ?? []).map((url) => {
+        const provider = new JsonRpcProvider(url, undefined, { cacheTimeout: -1 });
+        return {
+          name: new URL(url).host,
+          provider: provider as unknown as EvmWitness["provider"],
+          contract: new Contract(this.contractAddress, RECORD_STORE_ABI, provider) as unknown as EvmWitness["contract"],
+        };
+      });
       // ethers.js shares identical requests made within 250 ms. For the nonce of the account
       // this returns a stale value when two writes are close in time ("nonce too low"), so the
       // cache is disabled.
@@ -138,6 +159,71 @@ export class EvmAdapter implements ChainAdapter {
     this.networkChecked = true;
   }
 
+  /** Number of witness nodes configured (shown in the status, SR7). */
+  get witnessCount(): number {
+    return this.witnesses.length;
+  }
+
+  /**
+   * Asks the witness nodes to confirm an answer of the main node (SR7; threats T14 and T21).
+   * A witness that does not have the data yet (an outdated node) is asked again; a witness that
+   * gives a different answer is a conflict, and the data is not accepted. At least one witness
+   * must confirm: if none can, the operation fails (fail closed). Without witnesses, nothing is checked.
+   */
+  private async confirmWithWitnesses(what: string, check: (w: EvmWitness) => Promise<"agree" | "missing" | string>): Promise<void> {
+    if (this.witnesses.length === 0) return;
+    let agreed = 0;
+    for (const w of this.witnesses) {
+      for (let i = 0; i < (this.opts.readAttempts ?? 10); i++) {
+        if (i > 0) await sleep(this.opts.readRetryMs ?? 1000);
+        let answer: string;
+        try {
+          // A witness must be a node of the same chain; otherwise its answers cannot be compared.
+          // This is checked when it first answers, so that a witness that is down does not stop the API.
+          if (!this.checkedWitnesses.has(w)) {
+            const { chainId } = await w.provider.getNetwork();
+            if (Number(chainId) !== this.opts.chainId) throw new IntegrityError(`The witness node ${w.name} is on chain ${chainId}, not on chain ${this.opts.chainId} (SR7)`);
+            this.checkedWitnesses.add(w);
+          }
+          answer = await check(w);
+        } catch (e) {
+          if (e instanceof IntegrityError) throw e;
+          answer = "missing"; // the witness is not reachable: it does not count as a vote
+        }
+        if (answer === "agree") {
+          agreed++;
+          break;
+        }
+        if (answer !== "missing") throw new IntegrityError(`The witness node ${w.name} does not confirm ${what}: ${answer} (SR7)`);
+      }
+    }
+    if (agreed === 0) throw new WitnessUnavailableError(`No witness node could confirm ${what} (SR7)`);
+  }
+
+  /** Checks on the witnesses that a transaction of the API contract succeeded with the expected event. */
+  private confirmTransaction(id: string, payload: string, txHash: string): Promise<void> {
+    return this.confirmWithWitnesses(`transaction ${txHash}`, async (w) => {
+      const receipt = await w.provider.getTransactionReceipt(txHash);
+      if (!receipt) return "missing";
+      if (receipt.status !== 1) return "the transaction failed";
+      try {
+        this.checkEvent(receipt.logs, id, payload, txHash);
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      }
+      return "agree";
+    });
+  }
+
+  /** Checks on the witnesses that the contract holds the same payload for this record. */
+  private confirmRecord(id: string, payload: string): Promise<void> {
+    return this.confirmWithWitnesses(`record ${id}`, async (w) => {
+      const [wPayload, , exists] = await w.contract.get(recordKey(id));
+      if (!exists) return "missing";
+      return wPayload === payload ? "agree" : "the record in the contract is different";
+    });
+  }
+
   async store(id: string, payload: string): Promise<TxRef> {
     const run = this.writeQueue.then(() => this.storeNow(id, payload));
     this.writeQueue = run.catch(() => undefined);
@@ -157,6 +243,9 @@ export class EvmAdapter implements ChainAdapter {
     }
     // The record is only reported as stored if the event of the API contract carries the expected hash (SR8).
     this.checkEvent(receipt.logs, id, payload, tx.hash);
+    // Before the record is reported as stored (and anchored), a witness must confirm the
+    // transaction, so that a lying main node cannot make the API anchor something that does not exist.
+    await this.confirmTransaction(id, payload, tx.hash);
     return this.ref(tx.hash, receipt.blockNumber);
   }
 
@@ -190,6 +279,8 @@ export class EvmAdapter implements ChainAdapter {
       const receipt = await this.provider.getTransactionReceipt(ref.txHash);
       if (!receipt || receipt.status !== 1) throw new IntegrityError(`Transaction ${ref.txHash} not found or failed`);
       this.checkEvent(receipt.logs, id, payload, ref.txHash);
+      await this.confirmRecord(id, payload);
+      await this.confirmTransaction(id, payload, ref.txHash);
       return { payload, ref: this.ref(ref.txHash, receipt.blockNumber) };
     }
 
@@ -207,8 +298,13 @@ export class EvmAdapter implements ChainAdapter {
       log = logs.find((l) => getAddress(l.address) === this.contractAddress);
     }
     // Without the event the payload is still returned, but without a reference that can be verified.
-    if (!log) return { payload };
+    if (!log) {
+      await this.confirmRecord(id, payload);
+      return { payload };
+    }
     this.checkEvent([log], id, payload, log.transactionHash);
+    await this.confirmRecord(id, payload);
+    await this.confirmTransaction(id, payload, log.transactionHash);
     return { payload, ref: this.ref(log.transactionHash, log.blockNumber) };
   }
 
@@ -237,7 +333,8 @@ export class EvmAdapter implements ChainAdapter {
     try {
       await this.checkNetwork();
       const [latest, balance] = await Promise.all([this.provider.getBlockNumber(), this.provider.getBalance(this.address)]);
-      return { chain: "evm", connected: true, latest, balance: formatEther(balance) };
+      const up = await Promise.all(this.witnesses.map((w) => w.provider.getNetwork().then(() => true, () => false)));
+      return { chain: "evm", connected: true, latest, balance: formatEther(balance), witnesses: this.witnesses.length, witnessesUp: up.filter(Boolean).length };
     } catch (e) {
       return { chain: "evm", connected: false, error: e instanceof Error ? e.message : String(e) };
     }

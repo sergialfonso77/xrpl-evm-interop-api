@@ -314,3 +314,13 @@ describe("log of the operations and error messages (SR6, T5, T6)", () => {
     expect(res.body.lastError).toBe("The anchor could not be written yet; it will be retried");
   });
 });
+
+describe("witness nodes in the cross-chain operation (SR7)", () => {
+  it("does not anchor a record whose EVM transaction a witness does not confirm", async () => {
+    const { app, xrpl } = setup({ evm: fakeEvm({ witnessConflict: true }) });
+    const res = await post(app, "/records/cross-chain", { payload: "x" });
+    expect(res.status).toBe(502);
+    expect(res.body.error.code).toBe("integrity_error");
+    expect(xrpl.anchorsWritten).toBe(0);
+  });
+});
