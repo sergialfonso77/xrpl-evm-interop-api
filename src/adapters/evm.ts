@@ -1,4 +1,4 @@
-import { Contract, Interface, JsonRpcProvider, Wallet, formatEther, getAddress, keccak256, toUtf8Bytes } from "ethers";
+import { Contract, Interface, JsonRpcProvider, Network, Wallet, formatEther, getAddress, keccak256, toUtf8Bytes } from "ethers";
 import type { ChainAdapter, ChainStatus } from "./chain.js";
 import type { TxRef } from "../domain/record.js";
 import { payloadSize, sha256Hex } from "../domain/hash.js";
@@ -56,7 +56,9 @@ export interface RecordStoreLike {
 export interface EvmWitness {
   /** Name used in messages and in the log (the host of its URL). */
   name: string;
-  provider: Pick<ProviderLike, "getNetwork" | "getTransactionReceipt">;
+  /** Chain identifier reported by the node itself (eth_chainId). */
+  chainId(): Promise<bigint>;
+  provider: Pick<ProviderLike, "getTransactionReceipt">;
   contract: Pick<RecordStoreLike, "get">;
 }
 
@@ -84,9 +86,19 @@ export interface EvmAdapterOptions {
   readRetryMs?: number;
   /** URLs of witness nodes of other operators (SR7). Empty: only the main node is used. */
   witnessUrls?: string[];
+  /** Maximum time to wait for one answer of a witness, in milliseconds (default 10 s). */
+  witnessTimeoutMs?: number;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Rejects if the promise does not settle within the given time. */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout;
+  return Promise.race([p, new Promise<T>((_, reject) => (timer = setTimeout(() => reject(new Error(`no answer in ${ms} ms`)), ms)))]).finally(() =>
+    clearTimeout(timer),
+  );
+}
 
 
 
@@ -120,9 +132,12 @@ export class EvmAdapter implements ChainAdapter {
     } else {
       // Witnesses only read: they get a provider and a read-only instance of the contract.
       this.witnesses = (opts.witnessUrls ?? []).map((url) => {
-        const provider = new JsonRpcProvider(url, undefined, { cacheTimeout: -1 });
+        // The network is given, so that ethers.js does not wait forever to detect it if the node
+        // does not answer, and requests are not batched, because some public nodes do not accept batches.
+        const provider = new JsonRpcProvider(url, Network.from(opts.chainId), { staticNetwork: true, batchMaxCount: 1, cacheTimeout: -1 });
         return {
           name: new URL(url).host,
+          chainId: async () => BigInt((await provider.send("eth_chainId", [])) as string),
           provider: provider as unknown as EvmWitness["provider"],
           contract: new Contract(this.contractAddress, RECORD_STORE_ABI, provider) as unknown as EvmWitness["contract"],
         };
@@ -181,11 +196,12 @@ export class EvmAdapter implements ChainAdapter {
           // A witness must be a node of the same chain; otherwise its answers cannot be compared.
           // This is checked when it first answers, so that a witness that is down does not stop the API.
           if (!this.checkedWitnesses.has(w)) {
-            const { chainId } = await w.provider.getNetwork();
+            const chainId = await withTimeout(w.chainId(), this.opts.witnessTimeoutMs ?? 10_000);
             if (Number(chainId) !== this.opts.chainId) throw new IntegrityError(`The witness node ${w.name} is on chain ${chainId}, not on chain ${this.opts.chainId} (SR7)`);
             this.checkedWitnesses.add(w);
           }
-          answer = await check(w);
+          // A witness that does not answer in time does not stop the operation: it counts as missing.
+          answer = await withTimeout(check(w), this.opts.witnessTimeoutMs ?? 10_000);
         } catch (e) {
           if (e instanceof IntegrityError) throw e;
           answer = "missing"; // the witness is not reachable: it does not count as a vote
@@ -333,7 +349,7 @@ export class EvmAdapter implements ChainAdapter {
     try {
       await this.checkNetwork();
       const [latest, balance] = await Promise.all([this.provider.getBlockNumber(), this.provider.getBalance(this.address)]);
-      const up = await Promise.all(this.witnesses.map((w) => w.provider.getNetwork().then(() => true, () => false)));
+      const up = await Promise.all(this.witnesses.map((w) => withTimeout(w.chainId(), this.opts.witnessTimeoutMs ?? 10_000).then(() => true, () => false)));
       return { chain: "evm", connected: true, latest, balance: formatEther(balance), witnesses: this.witnesses.length, witnessesUp: up.filter(Boolean).length };
     } catch (e) {
       return { chain: "evm", connected: false, error: e instanceof Error ? e.message : String(e) };

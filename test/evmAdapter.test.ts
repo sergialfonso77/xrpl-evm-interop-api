@@ -74,18 +74,19 @@ function adapterWith(chain: ReturnType<typeof fakeChain>, opts: Partial<EvmAdapt
  * Fake witness node (SR7): it reads the same chain as the main node, but it can lie (a different
  * record or a receipt without the event), be behind for some attempts, be down or be on another chain.
  */
-function witness(chain: ReturnType<typeof fakeChain>, opts: { forgedRecord?: boolean; noEvent?: boolean; lateBy?: number; down?: boolean; chainId?: bigint } = {}): EvmWitness {
+function witness(chain: ReturnType<typeof fakeChain>, opts: { forgedRecord?: boolean; noEvent?: boolean; lateBy?: number; down?: boolean; hang?: boolean; chainId?: bigint } = {}): EvmWitness {
   let asked = 0;
   const late = () => asked++ < (opts.lateBy ?? 0);
   return {
     name: "witness.example",
+    chainId: async () => {
+      if (opts.down) throw new Error("connection refused");
+      return opts.chainId ?? 31337n;
+    },
     provider: {
-      getNetwork: async () => {
-        if (opts.down) throw new Error("connection refused");
-        return { chainId: opts.chainId ?? 31337n };
-      },
       getTransactionReceipt: async (h) => {
         if (opts.down) throw new Error("connection refused");
+        if (opts.hang) return new Promise(() => {});
         const r = await chain.provider.getTransactionReceipt(h);
         if (!r || late()) return null;
         return opts.noEvent ? { ...r, logs: [] } : r;
@@ -259,6 +260,12 @@ describe("EvmAdapter", () => {
       await expect(a.store("rec-1", "{}")).resolves.toBeDefined();
       const b = adapterWith(chain, fast, [witness(chain, { lateBy: 100 })]);
       await expect(b.store("rec-2", "{}")).rejects.toBeInstanceOf(WitnessUnavailableError);
+    });
+    it("does not wait forever for a witness that does not answer", async () => {
+      const chain = fakeChain();
+      chain.track("rec-1");
+      const a = adapterWith(chain, { ...fast, witnessTimeoutMs: 20 }, [witness(chain, { hang: true })]);
+      await expect(a.store("rec-1", "{}")).rejects.toBeInstanceOf(WitnessUnavailableError);
     });
     it("refuses a witness of another chain", async () => {
       const chain = fakeChain();
