@@ -149,8 +149,10 @@ transaction must exist, be successful and carry the same memo or event, and the 
 A witness that does not have the data yet is asked again; a different answer is rejected with 502 (`integrity_error`).
 If no witness can confirm, the API answers 503: it fails closed, so availability depends on the witnesses. One
 confirmation is enough when several witnesses are configured. Witnesses should belong to different operators; for the
-test networks, for example, `wss://testnet.xrpl-labs.com` (XRPL Labs) and `https://rpc.exrp-testnet.posthuman.digital/evm`
-(Posthuman). Without witnesses, the API works as before and `/status` shows a warning.
+test networks, for example, `wss://testnet.xrpl-labs.com` (XRPL Labs) for the XRP Ledger and `https://json-rpc.xrpl.cumulo.com.es` (Cumulo),
+`https://xrplevm-testnet-evm.itrocket.net` (ITRocket) or `https://xrpl-testnet-evm.bonynode.online/` (BonyNode) for the
+XRPL EVM. A witness must answer `eth_call` and `eth_getTransactionReceipt`; many public nodes only answer simple
+queries and cannot be used. Without witnesses, the API works as before and `/status` shows a warning.
 
 The API serves plain HTTP. In a real deployment it must run behind a reverse proxy with TLS, so that the content of
 the requests is also encrypted.
