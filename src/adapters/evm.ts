@@ -187,34 +187,40 @@ export class EvmAdapter implements ChainAdapter {
    */
   private async confirmWithWitnesses(what: string, check: (w: EvmWitness) => Promise<"agree" | "missing" | string>): Promise<void> {
     if (this.witnesses.length === 0) return;
-    let agreed = 0;
-    for (const w of this.witnesses) {
-      for (let i = 0; i < (this.opts.readAttempts ?? 10); i++) {
-        if (i > 0) await sleep(this.opts.readRetryMs ?? 1000);
-        let answer: string;
-        try {
-          // A witness must be a node of the same chain; otherwise its answers cannot be compared.
-          // This is checked when it first answers, so that a witness that is down does not stop the API.
-          if (!this.checkedWitnesses.has(w)) {
-            const chainId = await withTimeout(w.chainId(), this.opts.witnessTimeoutMs ?? 10_000);
-            if (Number(chainId) !== this.opts.chainId) throw new IntegrityError(`The witness node ${w.name} is on chain ${chainId}, not on chain ${this.opts.chainId} (SR7)`);
-            this.checkedWitnesses.add(w);
-          }
-          // A witness that does not answer in time does not stop the operation: it counts as missing.
-          answer = await withTimeout(check(w), this.opts.witnessTimeoutMs ?? 10_000);
-        } catch (e) {
-          if (e instanceof IntegrityError) throw e;
-          answer = "missing"; // the witness is not reachable: it does not count as a vote
-        }
-        if (answer === "agree") {
-          agreed++;
-          break;
-        }
-        if (answer !== "missing") throw new IntegrityError(`The witness node ${w.name} does not confirm ${what}: ${answer} (SR7)`);
-      }
-    }
-    if (agreed === 0) throw new WitnessUnavailableError(`No witness node could confirm ${what} (SR7)`);
+    // The witnesses are asked in parallel. Each one gives "agree", a conflict (an error), or no vote.
+    const votes = await Promise.all(this.witnesses.map((w) => this.askWitness(w, what, check)));
+    if (!votes.includes("agree")) throw new WitnessUnavailableError(`No witness node could confirm ${what} (SR7)`);
   }
+
+  /**
+   * Asks one witness. If it does not have the data yet (an outdated node), it is asked again;
+   * if it does not answer at all (down or too slow), it gives no vote and is not asked again, so
+   * that a witness that is down does not delay the operation. A different answer is a conflict.
+   */
+  private async askWitness(w: EvmWitness, what: string, check: (w: EvmWitness) => Promise<"agree" | "missing" | string>): Promise<"agree" | "none"> {
+    const timeout = this.opts.witnessTimeoutMs ?? 10_000;
+    for (let i = 0; i < (this.opts.readAttempts ?? 10); i++) {
+      if (i > 0) await sleep(this.opts.readRetryMs ?? 1000);
+      let answer: string;
+      try {
+        // A witness must be a node of the same chain; otherwise its answers cannot be compared.
+        // This is checked when it first answers, so that a witness that is down does not stop the API.
+        if (!this.checkedWitnesses.has(w)) {
+          const chainId = await withTimeout(w.chainId(), timeout);
+          if (Number(chainId) !== this.opts.chainId) throw new IntegrityError(`The witness node ${w.name} is on chain ${chainId}, not on chain ${this.opts.chainId} (SR7)`);
+          this.checkedWitnesses.add(w);
+        }
+        answer = await withTimeout(check(w), timeout);
+      } catch (e) {
+        if (e instanceof IntegrityError) throw e;
+        return "none"; // not reachable or too slow: no vote
+      }
+      if (answer === "agree") return "agree";
+      if (answer !== "missing") throw new IntegrityError(`The witness node ${w.name} does not confirm ${what}: ${answer} (SR7)`);
+    }
+    return "none";
+  }
+
 
   /** Checks on the witnesses that a transaction of the API contract succeeded with the expected event. */
   private confirmTransaction(id: string, payload: string, txHash: string): Promise<void> {

@@ -249,34 +249,43 @@ export class XrplAdapter implements ChainAdapter {
    */
   private async confirmWithWitnesses(hash: string, memos: string): Promise<void> {
     if (this.witnesses.length === 0) return;
-    let agreed = 0;
-    for (const w of this.witnesses) {
-      for (let i = 0; i < (this.opts.readAttempts ?? 10); i++) {
-        if (i > 0) await sleep(this.opts.readRetryMs ?? 1000);
-        let answer: string;
-        try {
-          if (!w.client.isConnected()) await w.client.connect();
-          const res = (await w.client.request({ command: "tx", transaction: hash } as never)) as { result: Record<string, unknown> };
-          const entry = res.result;
-          const tx = this.txOf(entry);
-          const meta = (entry.meta ?? entry.metaData) as { TransactionResult?: string } | undefined;
-          if (entry.validated !== true) answer = "missing";
-          else if (meta?.TransactionResult !== "tesSUCCESS") answer = `result ${meta?.TransactionResult ?? "unknown"}`;
-          else if (tx.Account !== this.wallet.classicAddress) answer = "sent by another account";
-          else if (memoKey(tx.Memos) !== memos) answer = "different memos";
-          else answer = "agree";
-        } catch {
-          answer = "missing"; // not found yet, or the witness is not reachable
-        }
-        if (answer === "agree") {
-          agreed++;
-          break;
-        }
-        if (answer !== "missing") throw new IntegrityError(`The witness node ${w.name} does not confirm transaction ${hash}: ${answer} (SR7)`);
-      }
-    }
-    if (agreed === 0) throw new WitnessUnavailableError(`No witness node could confirm transaction ${hash} (SR7)`);
+    // The witnesses are asked in parallel. Each one gives "agree", a conflict (an error), or no vote.
+    const votes = await Promise.all(this.witnesses.map((w) => this.askWitness(w, hash, memos)));
+    if (!votes.includes("agree")) throw new WitnessUnavailableError(`No witness node could confirm transaction ${hash} (SR7)`);
   }
+
+  /**
+   * Asks one witness. If it does not have the transaction yet, it is asked again; if it does not
+   * answer at all, it gives no vote and is not asked again. A different answer is a conflict.
+   */
+  private async askWitness(w: XrplWitness, hash: string, memos: string): Promise<"agree" | "none"> {
+    for (let i = 0; i < (this.opts.readAttempts ?? 10); i++) {
+      if (i > 0) await sleep(this.opts.readRetryMs ?? 1000);
+      let res: { result: Record<string, unknown> };
+      try {
+        if (!w.client.isConnected()) await w.client.connect();
+        res = (await w.client.request({ command: "tx", transaction: hash } as never)) as { result: Record<string, unknown> };
+      } catch (e) {
+        // "txnNotFound" means that the witness does not have the transaction yet; any other error, no answer.
+        const err = e as { data?: { error?: string }; message?: string };
+        if (err?.data?.error === "txnNotFound" || /txnNotFound|not found/i.test(err?.message ?? String(e))) continue;
+        return "none";
+      }
+      const entry = res.result;
+      const tx = this.txOf(entry);
+      const meta = (entry.meta ?? entry.metaData) as { TransactionResult?: string } | undefined;
+      let answer: string;
+      if (entry.validated !== true) answer = "missing";
+      else if (meta?.TransactionResult !== "tesSUCCESS") answer = `result ${meta?.TransactionResult ?? "unknown"}`;
+      else if (tx.Account !== this.wallet.classicAddress) answer = "sent by another account";
+      else if (memoKey(tx.Memos) !== memos) answer = "different memos";
+      else answer = "agree";
+      if (answer === "agree") return "agree";
+      if (answer !== "missing") throw new IntegrityError(`The witness node ${w.name} does not confirm transaction ${hash}: ${answer} (SR7)`);
+    }
+    return "none";
+  }
+
 
   /** Extracts a memo from a validated transaction, checking that it was sent by the API account (SR12). */
   private extractMemo<T>(entry: Record<string, unknown>, decode: (memo: XrplMemo) => T | null): { data: T; ref: TxRef } | null {

@@ -73,7 +73,8 @@ function witness(source: Map<string, Record<string, unknown>>, opts: { change?: 
         if (opts.down) throw new Error("connection refused");
         if (req.command === "server_info") return { result: {} };
         const t = source.get(req.transaction as string);
-        if (!t || asked++ < (opts.lateBy ?? 0)) return { result: { validated: false } };
+        // Like rippled, a transaction that the node does not have yet is answered with the error txnNotFound.
+        if (!t || asked++ < (opts.lateBy ?? 0)) throw Object.assign(new Error("Transaction not found."), { data: { error: "txnNotFound" } });
         const shown = opts.change ? opts.change(t) : t;
         return { result: { ...shown, validated: true, meta: shown.meta ?? { TransactionResult: "tesSUCCESS" } } };
       }) as unknown as Client["request"],
