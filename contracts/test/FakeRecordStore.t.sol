@@ -7,7 +7,7 @@ import {FakeRecordStore} from "../src/attack/FakeRecordStore.sol";
 
 /// Checks that the contract of the attacker used for SR8 emits an event identical to the real one.
 contract FakeRecordStoreTest is Test {
-    function test_EventIsIdenticalToTheRealOne() public {
+    function test_EventIsIdenticalToTheRealOne() public pure {
         assertEq(FakeRecordStore.RecordStored.selector, RecordStore.RecordStored.selector);
     }
 
