@@ -36,6 +36,7 @@ const evm = new EvmAdapter({
   contractAddress: process.env.EVM_CONTRACT_ADDRESS!,
   maxPayloadBytes: 4096,
   fromBlock: Number(process.env.EVM_FROM_BLOCK || 0),
+  logsBlockRange: Number(process.env.EVM_LOGS_BLOCK_RANGE || 10000),
 });
 
 const payload = (i: number, what: string) => JSON.stringify({ test: `measure ${what}`, i, at: new Date().toISOString() });

@@ -17,6 +17,7 @@ async function main() {
     contractAddress: process.env.EVM_CONTRACT_ADDRESS,
     maxPayloadBytes: Number(process.env.MAX_EVM_PAYLOAD_BYTES ?? 4096),
     fromBlock: Number(process.env.EVM_FROM_BLOCK || 0),
+    logsBlockRange: Number(process.env.EVM_LOGS_BLOCK_RANGE || 10000),
   });
 
   console.log("Account:", adapter.accountAddress);

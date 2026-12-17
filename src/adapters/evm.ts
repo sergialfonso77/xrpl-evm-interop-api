@@ -77,6 +77,11 @@ export interface EvmAdapterOptions {
   /** First block searched when a record is looked up without the reference of its transaction (deployment block). */
   fromBlock?: number;
   /**
+   * Largest range of blocks asked in one eth_getLogs call. Public nodes limit it (the XRPL EVM
+   * Testnet node answers "maximum [from, to] blocks distance: 10000"), so the search is split.
+   */
+  logsBlockRange?: number;
+  /**
    * Attempts to read a record that should exist because its transaction is known. Public RPC
    * endpoints are served by several nodes, and a node that is a few blocks behind can still
    * answer that the record does not exist just after it was stored.
@@ -308,17 +313,7 @@ export class EvmAdapter implements ChainAdapter {
 
     // The record exists in the contract, so its event exists too. A node that is behind can
     // still return no logs just after the record was stored, so the search is retried.
-    let log: Awaited<ReturnType<ProviderLike["getLogs"]>>[number] | undefined;
-    for (let i = 0; i < (this.opts.readAttempts ?? 10) && !log; i++) {
-      if (i > 0) await sleep(this.opts.readRetryMs ?? 1000);
-      const logs = await this.provider.getLogs({
-        address: this.contractAddress,
-        topics: [RECORD_STORED_TOPIC, recordKey(id)],
-        fromBlock: this.opts.fromBlock ?? 0,
-        toBlock: "latest",
-      });
-      log = logs.find((l) => getAddress(l.address) === this.contractAddress);
-    }
+    const log = await this.findEvent(id);
     // Without the event the payload is still returned, but without a reference that can be verified.
     if (!log) {
       await this.confirmRecord(id, payload);
@@ -328,6 +323,35 @@ export class EvmAdapter implements ChainAdapter {
     await this.confirmRecord(id, payload);
     await this.confirmTransaction(id, payload, log.transactionHash);
     return { payload, ref: this.ref(log.transactionHash, log.blockNumber) };
+  }
+
+  /**
+   * Searches the RecordStored event of a record in the logs of the API contract, from the
+   * deployment block, in ranges of at most logsBlockRange blocks. If it is not found, the search
+   * is repeated over the last range only: a node that is behind may not have the newest logs yet.
+   */
+  private async findEvent(id: string): Promise<Awaited<ReturnType<ProviderLike["getLogs"]>>[number] | undefined> {
+    const range = this.opts.logsBlockRange ?? 10000;
+    const first = this.opts.fromBlock ?? 0;
+    let from = first;
+    for (let i = 0; i < (this.opts.readAttempts ?? 10); i++) {
+      if (i > 0) await sleep(this.opts.readRetryMs ?? 1000);
+      const latest = await this.provider.getBlockNumber();
+      while (from <= latest) {
+        const to = Math.min(from + range - 1, latest);
+        const logs = await this.provider.getLogs({
+          address: this.contractAddress,
+          topics: [RECORD_STORED_TOPIC, recordKey(id)],
+          fromBlock: from,
+          toBlock: to,
+        });
+        const log = logs.find((l) => getAddress(l.address) === this.contractAddress);
+        if (log) return log;
+        from = to + 1;
+      }
+      from = Math.max(first, latest - range + 1);
+    }
+    return undefined;
   }
 
   /** Finds the RecordStored event of the API contract for this record and compares its hash with the payload. */

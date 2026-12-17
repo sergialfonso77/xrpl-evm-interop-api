@@ -34,6 +34,7 @@ const adapter = new EvmAdapter({
   contractAddress,
   maxPayloadBytes: 4096,
   fromBlock: Number(process.env.EVM_FROM_BLOCK || 0),
+  logsBlockRange: Number(process.env.EVM_LOGS_BLOCK_RANGE || 10000),
   readAttempts: 3,
 });
 

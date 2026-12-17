@@ -42,6 +42,8 @@ PRIVATE_KEY=<key of the API account> forge script script/Deploy.s.sol --rpc-url 
 ```
 
 Write the deployed address in `EVM_CONTRACT_ADDRESS` and the block printed by the script in `EVM_FROM_BLOCK`.
+A record read without the reference of its transaction is searched in the logs from that block, in ranges of
+`EVM_LOGS_BLOCK_RANGE` blocks (default 10,000, the limit of the public node of the XRPL EVM Testnet).
 The account that deploys the contract becomes its writer, so it must be the account of `EVM_PRIVATE_KEY`.
 Then test the EVM adapter:
 

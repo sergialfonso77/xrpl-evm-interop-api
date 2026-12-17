@@ -66,6 +66,7 @@ const schema = z.object({
   EVM_CONTRACT_ADDRESS: z.preprocess((v) => (v === "" ? undefined : v), z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional()),
   // Block in which the contract was deployed: searches without a transaction reference start there.
   EVM_FROM_BLOCK: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().nonnegative().default(0)),
+  EVM_LOGS_BLOCK_RANGE: z.preprocess((v) => (v === "" ? undefined : v), z.coerce.number().int().positive().default(10000)),
 
   // Local store (SQLite).
   // Witness nodes of other operators (SR7): comma-separated URLs; empty means no witnesses.

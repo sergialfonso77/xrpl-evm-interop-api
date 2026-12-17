@@ -31,6 +31,7 @@ const evm = new EvmAdapter({
   contractAddress: config.EVM_CONTRACT_ADDRESS,
   maxPayloadBytes: config.MAX_EVM_PAYLOAD_BYTES,
   fromBlock: config.EVM_FROM_BLOCK,
+  logsBlockRange: config.EVM_LOGS_BLOCK_RANGE,
   witnessUrls: config.EVM_WITNESS_URLS,
 });
 

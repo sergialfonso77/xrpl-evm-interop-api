@@ -188,6 +188,23 @@ describe("EvmAdapter", () => {
     expect(calls).toBe(3);
   });
 
+  it("splits the search of the event into ranges accepted by the node", async () => {
+    const chain = fakeChain();
+    chain.track("rec-1");
+    const adapter = adapterWith(chain, { logsBlockRange: 10 });
+    const ref = await adapter.store("rec-1", "{}");
+    chain.provider.getBlockNumber = async () => 35;
+    const realGetLogs = chain.provider.getLogs;
+    const ranges: Array<[number, number | "latest"]> = [];
+    chain.provider.getLogs = async (f) => {
+      ranges.push([f.fromBlock, f.toBlock]);
+      if (f.toBlock === "latest" || Number(f.toBlock) - f.fromBlock >= 10) throw new Error("maximum [from, to] blocks distance: 10");
+      return f.fromBlock <= 30 && 30 <= Number(f.toBlock) ? realGetLogs(f) : [];
+    };
+    expect((await adapter.get("rec-1"))?.ref?.txHash).toBe(ref.txHash);
+    expect(ranges).toEqual([[0, 9], [10, 19], [20, 29], [30, 35]]);
+  });
+
   it("reports an error if a referenced record never appears", async () => {
     const chain = fakeChain();
     chain.track("rec-1");
