@@ -149,10 +149,8 @@ transaction must exist, be successful and carry the same memo or event, and the 
 A witness that does not have the data yet is asked again; a different answer is rejected with 502 (`integrity_error`).
 If no witness can confirm, the API answers 503: it fails closed, so availability depends on the witnesses. One
 confirmation is enough when several witnesses are configured. Witnesses should belong to different operators; for the
-test networks, for example, `wss://testnet.xrpl-labs.com` (XRPL Labs) for the XRP Ledger and `https://json-rpc.xrpl.cumulo.com.es` (Cumulo),
-`https://xrplevm-testnet-evm.itrocket.net` (ITRocket) or `https://xrpl-testnet-evm.bonynode.online/` (BonyNode) for the
-XRPL EVM. A witness must answer `eth_call` and `eth_getTransactionReceipt`; many public nodes only answer simple
-queries and cannot be used. Without witnesses, the API works as before and `/status` shows a warning.
+test networks, for example, `wss://testnet.xrpl-labs.com` (XRPL Labs) and `https://rpc.exrp-testnet.posthuman.digital/evm`
+(Posthuman). Without witnesses, the API works as before and `/status` shows a warning.
 
 The API serves plain HTTP. In a real deployment it must run behind a reverse proxy with TLS, so that the content of
 the requests is also encrypted.
@@ -210,6 +208,18 @@ balance for the fees. If a key is compromised:
   every witness that answers agree on it. HMAC proves who signed a
   request, but the API also knows the secret, so the log does not give full non-repudiation; asymmetric signatures
   (for example Ed25519) would.
+
+## Test of SR8 with a fake contract
+
+`contracts/src/attack/FakeRecordStore.sol` is the contract of an attacker, used only to test requirement SR8 (threat T19):
+it emits an event identical to `RecordStored`, with any key and any hash. `scripts/sr8-attack.ts` creates a new
+attacker account, funds it with 1 test XRP, deploys the fake contract, emits a forged event for an existing record and
+checks that the EVM adapter does not accept it:
+
+```bash
+cd contracts && forge build && cd ..
+DOTENV_CONFIG_PATH=.env.testnet npm run sr8:attack -- <id of an existing record>
+```
 
 ## Licence
 

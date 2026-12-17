@@ -22,7 +22,8 @@
     "measure": "tsx scripts/measure.ts",
     "save-evidence": "tsx scripts/save-evidence.ts",
     "coverage": "vitest run --coverage",
-    "xrpl:refund": "tsx scripts/xrpl-refund.ts"
+    "xrpl:refund": "tsx scripts/xrpl-refund.ts",
+    "sr8:attack": "tsx scripts/sr8-attack.ts"
   },
   "dependencies": {
     "better-sqlite3": "^11.7.0",
