@@ -38,6 +38,8 @@ export interface ReceiptLike {
 export interface ProviderLike {
   getNetwork(): Promise<{ chainId: bigint }>;
   getBlockNumber(): Promise<number>;
+  /** Header of a block; only its timestamp (seconds) is used. */
+  getBlock(block: number): Promise<{ timestamp: number } | null>;
   getCode(address: string): Promise<string>;
   getBalance(address: string): Promise<bigint>;
   getTransactionReceipt(hash: string): Promise<ReceiptLike | null>;
@@ -286,10 +288,11 @@ export class EvmAdapter implements ChainAdapter {
     // With a reference the record is known to exist, so a negative answer is retried (see readAttempts).
     const attempts = ref ? (this.opts.readAttempts ?? 10) : 1;
     let payload = "";
+    let timestamp = 0n;
     let exists = false;
     for (let i = 0; i < attempts && !exists; i++) {
       if (i > 0) await sleep(this.opts.readRetryMs ?? 1000);
-      [payload, , exists] = await this.contract.get(recordKey(id));
+      [payload, timestamp, exists] = await this.contract.get(recordKey(id));
     }
     if (!exists) {
       if (ref) throw new IntegrityError(`Record ${id} not found in the contract, although transaction ${ref.txHash} is referenced`);
@@ -313,7 +316,7 @@ export class EvmAdapter implements ChainAdapter {
 
     // The record exists in the contract, so its event exists too. A node that is behind can
     // still return no logs just after the record was stored, so the search is retried.
-    const log = await this.findEvent(id);
+    const log = (await this.findEventByTime(id, Number(timestamp))) ?? (await this.findEvent(id));
     // Without the event the payload is still returned, but without a reference that can be verified.
     if (!log) {
       await this.confirmRecord(id, payload);
@@ -326,7 +329,46 @@ export class EvmAdapter implements ChainAdapter {
   }
 
   /**
-   * Searches the RecordStored event of a record in the logs of the API contract, from the
+   * Fast search of the RecordStored event of a record, with the timestamp that the contract
+   * stores for it (the timestamp of the block that includes its transaction). Block times only
+   * grow (CometBFT, "BFT Time"), so a binary search finds the first block with that timestamp in
+   * about log2(blocks) requests; one eth_getLogs from there finds the event. In seconds several
+   * blocks can share a timestamp, so the logs are read from the first one, over one whole range.
+   * Returns undefined if the event is not found or the node fails: the caller then uses findEvent.
+   * The answer is not trusted either way: the event is checked and confirmed by the witnesses.
+   */
+  private async findEventByTime(id: string, timestamp: number): Promise<Awaited<ReturnType<ProviderLike["getLogs"]>>[number] | undefined> {
+    if (!timestamp) return undefined;
+    try {
+      const time = async (n: number) => {
+        const block = await this.provider.getBlock(n);
+        if (!block) throw new Error(`block ${n} not found`);
+        return block.timestamp;
+      };
+      const latest = await this.provider.getBlockNumber();
+      let low = this.opts.fromBlock ?? 0;
+      let high = latest;
+      if ((await time(high)) < timestamp) return undefined; // the node is behind
+      // First block whose timestamp is not earlier than the one of the record.
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if ((await time(mid)) < timestamp) low = mid + 1;
+        else high = mid;
+      }
+      const logs = await this.provider.getLogs({
+        address: this.contractAddress,
+        topics: [RECORD_STORED_TOPIC, recordKey(id)],
+        fromBlock: low,
+        toBlock: Math.min(low + (this.opts.logsBlockRange ?? 10000) - 1, latest),
+      });
+      return logs.find((l) => getAddress(l.address) === this.contractAddress);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Slow search, used if the fast one fails: searches the RecordStored event of a record in the logs of the API contract, from the
    * deployment block, in ranges of at most logsBlockRange blocks. If it is not found, the search
    * is repeated over the last range only: a node that is behind may not have the newest logs yet.
    */

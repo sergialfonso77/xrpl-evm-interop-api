@@ -18,7 +18,10 @@ function eventLog(address: string, id: string, payload: string) {
 function fakeChain(opts: { chainId?: bigint; status?: number; eventFrom?: string; tamper?: boolean; noContract?: boolean } = {}) {
   const records = new Map<string, string>();
   const receipts = new Map<string, ReceiptLike>();
+  const storedIn = new Map<string, number>();
   let block = 100;
+  /** Timestamp of a block: two blocks per second, so some blocks share a timestamp, as in seconds on a real chain. */
+  const timeOf = (n: number) => 1_765_000_000 + Math.floor(n / 2);
   const contract: RecordStoreLike = {
     async store(key, payload) {
       if (records.has(key)) throw new Error("RecordAlreadyExists");
@@ -34,7 +37,10 @@ function fakeChain(opts: { chainId?: bigint; status?: number; eventFrom?: string
             blockNumber: block,
             logs: [eventLog(opts.eventFrom ?? CONTRACT, id, opts.tamper ? payload + "x" : payload)],
           };
-          if (receipt.status === 1) records.set(key, payload);
+          if (receipt.status === 1) {
+            records.set(key, payload);
+            storedIn.set(key, block);
+          }
           receipts.set(hash, receipt);
           return receipt;
         },
@@ -42,13 +48,14 @@ function fakeChain(opts: { chainId?: bigint; status?: number; eventFrom?: string
     },
     async get(key) {
       const p = records.get(key);
-      return [p ?? "", p ? 1n : 0n, p !== undefined];
+      return [p ?? "", p ? BigInt(timeOf(storedIn.get(key)!)) : 0n, p !== undefined];
     },
   };
   const pending = new Map<string, string>();
   const provider: ProviderLike = {
     getNetwork: async () => ({ chainId: opts.chainId ?? 31337n }),
     getBlockNumber: async () => block,
+    getBlock: async (n) => (n <= block ? { timestamp: timeOf(n) } : null),
     getCode: async (a) => (opts.noContract || a.toLowerCase() !== CONTRACT.toLowerCase() ? "0x" : "0x6080"),
     getBalance: async () => 5n * 10n ** 18n,
     getTransactionReceipt: async (h) => receipts.get(h) ?? null,
@@ -61,7 +68,7 @@ function fakeChain(opts: { chainId?: bigint; status?: number; eventFrom?: string
   };
   /** Registers the identifier of a key, so that the fake contract can build the event like the real one. */
   const track = (id: string) => pending.set(id, recordKey(id));
-  return { contract, provider, track, records };
+  return { contract, provider, track, records, timeOf };
 }
 
 const baseOpts = { rpcUrl: "http://localhost:8545", privateKey: account.privateKey, chainId: 31337, contractAddress: CONTRACT, maxPayloadBytes: 4096 };
@@ -194,6 +201,7 @@ describe("EvmAdapter", () => {
     const adapter = adapterWith(chain, { logsBlockRange: 10 });
     const ref = await adapter.store("rec-1", "{}");
     chain.provider.getBlockNumber = async () => 35;
+    chain.provider.getBlock = async () => null; // the fast search fails, so the slow one is used
     const realGetLogs = chain.provider.getLogs;
     const ranges: Array<[number, number | "latest"]> = [];
     chain.provider.getLogs = async (f) => {
@@ -203,6 +211,41 @@ describe("EvmAdapter", () => {
     };
     expect((await adapter.get("rec-1"))?.ref?.txHash).toBe(ref.txHash);
     expect(ranges).toEqual([[0, 9], [10, 19], [20, 29], [30, 35]]);
+  });
+
+  it("finds the event with a binary search on the timestamp of the record", async () => {
+    const chain = fakeChain();
+    chain.track("rec-1");
+    const adapter = adapterWith(chain, { fromBlock: 0, logsBlockRange: 10000 });
+    const ref = await adapter.store("rec-1", "{}"); // stored in block 101
+    chain.provider.getBlockNumber = async () => 450_000; // the chain has grown a lot since then
+    chain.provider.getBlock = async (n) => ({ timestamp: chain.timeOf(n) });
+    const realGetBlock = chain.provider.getBlock;
+    const realGetLogs = chain.provider.getLogs;
+    let blocks = 0;
+    const ranges: Array<[number, number | "latest"]> = [];
+    chain.provider.getBlock = async (n) => (blocks++, realGetBlock(n));
+    chain.provider.getLogs = async (f) => {
+      ranges.push([f.fromBlock, f.toBlock]);
+      return realGetLogs(f);
+    };
+    expect((await adapter.get("rec-1"))?.ref?.txHash).toBe(ref.txHash);
+    expect(blocks).toBeLessThanOrEqual(21); // about log2(450,000) = 19, instead of 45 ranges of logs
+    expect(ranges).toHaveLength(1);
+    // Blocks 100 and 101 share the timestamp: the search starts at the first one and covers both.
+    expect(ranges[0]).toEqual([100, 10099]);
+  });
+
+  it("uses the slow search if the fast one does not find the event", async () => {
+    const chain = fakeChain();
+    chain.track("rec-1");
+    const adapter = adapterWith(chain, { readRetryMs: 1 } as never);
+    const ref = await adapter.store("rec-1", "{}");
+    const realGetLogs = chain.provider.getLogs;
+    let calls = 0;
+    chain.provider.getLogs = async (f) => (++calls === 1 ? [] : realGetLogs(f));
+    expect((await adapter.get("rec-1"))?.ref?.txHash).toBe(ref.txHash);
+    expect(calls).toBe(2);
   });
 
   it("reports an error if a referenced record never appears", async () => {
