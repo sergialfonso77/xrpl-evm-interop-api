@@ -248,6 +248,15 @@ describe("EvmAdapter", () => {
     expect(calls).toBe(2);
   });
 
+  it("does not return a record whose event is not found (T24)", async () => {
+    const chain = fakeChain();
+    chain.track("rec-1");
+    const adapter = adapterWith(chain, { readRetryMs: 1, readAttempts: 2 } as never);
+    await adapter.store("rec-1", "{}");
+    chain.provider.getLogs = async () => []; // a node with incomplete logs
+    await expect(adapter.get("rec-1")).rejects.toThrow(/no RecordStored event.*T24/);
+  });
+
   it("reports an error if a referenced record never appears", async () => {
     const chain = fakeChain();
     chain.track("rec-1");

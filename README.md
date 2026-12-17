@@ -45,7 +45,8 @@ Write the deployed address in `EVM_CONTRACT_ADDRESS` and the block printed by th
 A record read without the reference of its transaction is found with the timestamp that the contract stores for it:
 a binary search finds its block (about 20 requests) and one `eth_getLogs` reads the event. If that fails, the logs are
 searched from that block in ranges of `EVM_LOGS_BLOCK_RANGE` blocks (default 10,000, the limit of the public node of
-the XRPL EVM Testnet).
+the XRPL EVM Testnet). If the record is in the contract but its event is not found, the read fails with 502 and the
+payload is not returned: the contract always emits the event, so the node is not answering correctly (T24).
 The account that deploys the contract becomes its writer, so it must be the account of `EVM_PRIVATE_KEY`.
 Then test the EVM adapter:
 

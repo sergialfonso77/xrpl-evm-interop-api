@@ -187,7 +187,16 @@ export class RecordService {
         }
         let evmRef = row.refs.find((r) => r.chain === "evm");
         if (!evmRef) {
-          const found = await this.evm.get(row.id);
+          let found: Awaited<ReturnType<ChainAdapter["get"]>>;
+          try {
+            found = await this.evm.get(row.id);
+          } catch (e) {
+            // The record is on the EVM chain, but it cannot be checked against its event (T24):
+            // retrying does not help, so the operation fails. Other errors are retried below.
+            if (!(e instanceof IntegrityError)) throw e;
+            this.repo.update(row.id, { state: "failed", lastError: "Interrupted; the record on the EVM chain could not be checked" });
+            continue;
+          }
           if (!found) {
             this.repo.update(row.id, { state: "failed", lastError: "Interrupted before the record was stored on the EVM chain" });
             continue;

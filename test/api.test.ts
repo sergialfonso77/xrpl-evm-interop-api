@@ -315,6 +315,34 @@ describe("log of the operations and error messages (SR6, T5, T6)", () => {
   });
 });
 
+describe("strict read of EVM records (T24)", () => {
+  const id = "55555555-5555-4555-8555-555555555555";
+
+  it("does not return a record whose event is not found", async () => {
+    const { app, evm, logs } = setup();
+    await evm.store(id, "not checked"); // on the chain, but the API has no reference and finds no event
+    const res = await get(app, `/records/evm/${id}`);
+    expect(res.status).toBe(502);
+    expect(res.body.error.code).toBe("integrity_error");
+    expect(JSON.stringify(res.body)).not.toContain("not checked");
+    expect(String(logs.at(-1)?.error)).toContain("T24");
+  });
+
+  it("marks an interrupted operation as failed, and does not anchor it, if its event is not found", async () => {
+    const { service, evm, xrpl, db } = setup();
+    const { RecordRepository } = await import("../src/store/records.js");
+    const repo = new RecordRepository(db);
+    await evm.store(id, "e");
+    repo.insert({ id, chain: "cross-chain", contentHash: sha256Hex("e"), state: "received" });
+    db.exec("UPDATE records SET updated_at = datetime('now', '-1 hour')");
+    await service.retryPendingAnchors();
+    expect(repo.get(id)!.state).toBe("failed");
+    expect(xrpl.anchorsWritten).toBe(0);
+    await service.retryPendingAnchors(); // it is not retried
+    expect(repo.get(id)!.state).toBe("failed");
+  });
+});
+
 describe("witness nodes in the cross-chain operation (SR7)", () => {
   it("does not anchor a record whose EVM transaction a witness does not confirm", async () => {
     const { app, xrpl } = setup({ evm: fakeEvm({ witnessConflict: true }) });

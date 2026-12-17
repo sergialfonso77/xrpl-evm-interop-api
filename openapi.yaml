@@ -16,6 +16,7 @@ info:
     of the operations (SR6). Answers of the node of each chain that matter for integrity are
     confirmed with witness nodes of other operators; if a witness disagrees the API answers 502,
     and if none can confirm it answers 503 (SR7, fail closed).
+    An EVM record found in the contract without its RecordStored event is not returned (502, T24).
     Payloads are UTF-8 text and are hashed with SHA-256 exactly as received.
   license:
     name: MIT

@@ -281,7 +281,8 @@ export class EvmAdapter implements ChainAdapter {
   /**
    * Reads a record from the contract. With the reference of its transaction, it also checks
    * that the event of that transaction comes from the API contract and carries the hash of
-   * the payload. Without it, it looks for the event in the logs of the contract.
+   * the payload. Without it, it looks for the event in the logs of the contract; if the event is
+   * not found, the read fails (IntegrityError) instead of returning a payload that is not checked.
    */
   async get(id: string, ref?: TxRef): Promise<{ payload: string; ref?: TxRef } | null> {
     await this.checkNetwork();
@@ -317,11 +318,10 @@ export class EvmAdapter implements ChainAdapter {
     // The record exists in the contract, so its event exists too. A node that is behind can
     // still return no logs just after the record was stored, so the search is retried.
     const log = (await this.findEventByTime(id, Number(timestamp))) ?? (await this.findEvent(id));
-    // Without the event the payload is still returned, but without a reference that can be verified.
-    if (!log) {
-      await this.confirmRecord(id, payload);
-      return { payload };
-    }
+    // The contract always emits the event when it stores a record, so a record without its event
+    // means that the node does not answer correctly (it invents the record, or its logs are
+    // incomplete). The payload is not returned without the hash of the event (T24, fail closed).
+    if (!log) throw new IntegrityError(`Record ${id} is in the contract, but no RecordStored event of the API contract was found for it (T24)`);
     this.checkEvent([log], id, payload, log.transactionHash);
     await this.confirmRecord(id, payload);
     await this.confirmTransaction(id, payload, log.transactionHash);

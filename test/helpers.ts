@@ -30,7 +30,11 @@ export function fakeEvm(opts: { down?: boolean; max?: number; balance?: string; 
     async get(id: string, ref?: TxRef) {
       if (ref?.contractAddress && ref.contractAddress !== CONTRACT) throw new IntegrityError("Reference points to another contract (SR8)");
       const payload = records.get(id);
-      return payload === undefined ? null : { payload, ref: ref ?? refs.get(id) };
+      if (payload === undefined) return null;
+      // Like the real adapter: without a reference, a record whose event is not found is not returned (T24).
+      const found = ref ?? refs.get(id);
+      if (!found) throw new IntegrityError(`Record ${id} is in the contract, but no RecordStored event of the API contract was found for it (T24)`);
+      return { payload, ref: found };
     },
     async status() {
       if (opts.down) return { chain: "evm" as const, connected: false, error: "connect ECONNREFUSED https://rpc.example.org/v1/secret-access-key" };
