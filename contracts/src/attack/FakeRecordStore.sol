@@ -21,6 +21,7 @@ contract FakeRecordStore {
     /// @notice Same reading function as RecordStore, so that it could be confused with it.
     function get(bytes32 id) external view returns (string memory payload, uint64 timestamp, bool exists) {
         payload = records[id];
+        // forge-lint: disable-next-line(unsafe-typecast)
         return (payload, uint64(block.timestamp), bytes(payload).length > 0);
     }
 }

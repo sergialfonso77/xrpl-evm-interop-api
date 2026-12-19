@@ -47,6 +47,8 @@ contract RecordStore {
         if (records[id].exists) revert RecordAlreadyExists(id);
         uint256 size = bytes(payload).length;
         if (size > MAX_PAYLOAD_BYTES) revert PayloadTooLarge(size);
+        // A uint64 of seconds lasts for billions of years, so the cast cannot truncate.
+        // forge-lint: disable-next-line(unsafe-typecast)
         records[id] = Record(payload, uint64(block.timestamp), true);
         // The event carries the SHA-256 hash of the payload, so that it can be compared
         // with the hash anchored on the XRP Ledger (independent verification, SR5).
@@ -62,6 +64,8 @@ contract RecordStore {
     /// @notice First step of the transfer of the write permission to a new key (SR10): proposes it.
     /// The current writer keeps writing until the new key accepts. Proposing another address
     /// replaces the proposal, and address(0) cancels it.
+    // address(0) is allowed on purpose: it cancels the proposal (nobody can accept as address(0)).
+    // forge-lint: disable-next-line(missing-zero-check)
     function transferWriter(address newWriter) external onlyWriter {
         pendingWriter = newWriter;
         emit WriterTransferStarted(writer, newWriter);
@@ -72,6 +76,8 @@ contract RecordStore {
         if (msg.sender != pendingWriter) revert NotPendingWriter();
         emit WriterTransferred(writer, msg.sender);
         writer = msg.sender;
+        // The end of the proposal is already reported by the WriterTransferred event above.
+        // forge-lint: disable-next-line(missing-events-access-control)
         pendingWriter = address(0);
     }
 }
