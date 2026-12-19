@@ -193,10 +193,15 @@ its addresses when it starts.
 The API uses one key for each chain (`XRPL_SEED` and `EVM_PRIVATE_KEY`), and each account only needs a small
 balance for the fees. If a key is compromised:
 
-- **XRPL EVM.** Create a new key, fund it, and transfer the write permission of the contract to it with the old key:
-  `cast send <contract> "transferWriter(address)" <new address> --private-key <old key> --rpc-url <EVM_RPC_URL>`.
-  Then write the new key in `EVM_PRIVATE_KEY`. The contract and the records do not change; from that moment the old
-  key can no longer write (tested in `contracts/test/RecordStore.t.sol`, `test_TransferWriter`).
+- **XRPL EVM.** Create a new key and fund it. The transfer of the write permission has two steps, so that a wrong
+  address cannot leave the contract without a writer (T26). The old key proposes the new one, and the new key accepts:
+  `cast send <contract> "transferWriter(address)" <new address> --private-key <old key> --rpc-url <EVM_RPC_URL>`
+  `cast send <contract> "acceptWriter()" --private-key <new key> --rpc-url <EVM_RPC_URL>`.
+  Until the new key accepts, the old one keeps writing and can correct or cancel the proposal (`address(0)`). Then
+  write the new key in `EVM_PRIVATE_KEY`. The contract and the records do not change; from that moment the old key can
+  no longer write (tested in `contracts/test/RecordStore.t.sol`). The instance on the XRPL EVM Testnet was deployed
+  from the earlier version of the contract, with a one-step `transferWriter` (git tag `contract-v1-testnet`); the
+  storage, the reads and the event are the same in both versions.
 - **XRP Ledger.** The address of the API is what identifies its records and anchors. The XRP Ledger allows the
   signing key of an account to be replaced (regular key, `SetRegularKey`) while the address stays the same, but the
   adapter does not support a regular key yet (planned for PAC4). Until then, the alternative is a new account: its

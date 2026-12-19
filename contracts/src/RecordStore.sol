@@ -4,7 +4,10 @@ pragma solidity ^0.8.24;
 /// @title RecordStore
 /// @notice Minimal storage contract of the API (Section 3.2.2).
 /// Only the current writer (the account of the API) can store records; anyone can read them.
-/// The write permission can be transferred to a new key if the current one is compromised (SR10).
+/// The write permission can be transferred to a new key if the current one is compromised (SR10),
+/// in two steps: the new key must accept it, so a wrong address cannot lock the contract (T26).
+/// The instance on the XRPL EVM Testnet (0x6fBc...3701) was deployed from the version with a
+/// one-step transfer (git tag contract-v1-testnet); store, get and the event are the same.
 contract RecordStore {
     struct Record {
         string payload;
@@ -16,15 +19,18 @@ contract RecordStore {
     uint256 public constant MAX_PAYLOAD_BYTES = 4096;
 
     address public writer;
+    /// @notice Key proposed as the new writer; it becomes the writer when it accepts (T26).
+    address public pendingWriter;
     mapping(bytes32 => Record) private records;
 
     event RecordStored(bytes32 indexed id, bytes32 contentHash);
+    event WriterTransferStarted(address indexed writer, address indexed pendingWriter);
     event WriterTransferred(address indexed previousWriter, address indexed newWriter);
 
     error NotWriter();
     error RecordAlreadyExists(bytes32 id);
     error PayloadTooLarge(uint256 size);
-    error InvalidWriter();
+    error NotPendingWriter();
 
     modifier onlyWriter() {
         if (msg.sender != writer) revert NotWriter();
@@ -53,10 +59,19 @@ contract RecordStore {
         return (r.payload, r.timestamp, r.exists);
     }
 
-    /// @notice Transfers the write permission to a new key (SR10).
+    /// @notice First step of the transfer of the write permission to a new key (SR10): proposes it.
+    /// The current writer keeps writing until the new key accepts. Proposing another address
+    /// replaces the proposal, and address(0) cancels it.
     function transferWriter(address newWriter) external onlyWriter {
-        if (newWriter == address(0)) revert InvalidWriter();
-        emit WriterTransferred(writer, newWriter);
-        writer = newWriter;
+        pendingWriter = newWriter;
+        emit WriterTransferStarted(writer, newWriter);
+    }
+
+    /// @notice Second step: the proposed key accepts, which proves that its owner controls it (T26).
+    function acceptWriter() external {
+        if (msg.sender != pendingWriter) revert NotPendingWriter();
+        emit WriterTransferred(writer, msg.sender);
+        writer = msg.sender;
+        pendingWriter = address(0);
     }
 }

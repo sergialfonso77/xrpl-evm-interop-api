@@ -48,9 +48,67 @@ contract RecordStoreTest is Test {
 
     function test_TransferWriter() public {
         store.transferWriter(other);
+        vm.prank(other);
+        store.acceptWriter();
         assertEq(store.writer(), other);
+        assertEq(store.pendingWriter(), address(0));
         vm.expectRevert(RecordStore.NotWriter.selector);
         store.store(keccak256("y"), "data");
+        vm.prank(other);
+        store.store(keccak256("y"), "data");
+    }
+
+    // T26: a proposal does not change the writer until the new key accepts it.
+    function test_ProposalDoesNotChangeTheWriter() public {
+        vm.expectEmit(true, true, false, false);
+        emit RecordStore.WriterTransferStarted(address(this), other);
+        store.transferWriter(other);
+        assertEq(store.writer(), address(this));
+        assertEq(store.pendingWriter(), other);
+        store.store(keccak256("still-writer"), "data");
+    }
+
+    // T26: a wrong address (a key that nobody controls) never becomes the writer, and the
+    // current writer can fix the proposal.
+    function test_WrongAddressCanBeCorrected() public {
+        address wrong = address(0xDEAD);
+        store.transferWriter(wrong);
+        store.transferWriter(other);
+        vm.prank(wrong);
+        vm.expectRevert(RecordStore.NotPendingWriter.selector);
+        store.acceptWriter();
+        vm.expectEmit(true, true, false, false);
+        emit RecordStore.WriterTransferred(address(this), other);
+        vm.prank(other);
+        store.acceptWriter();
+        assertEq(store.writer(), other);
+    }
+
+    function test_ProposalCanBeCancelled() public {
+        store.transferWriter(other);
+        store.transferWriter(address(0));
+        vm.prank(other);
+        vm.expectRevert(RecordStore.NotPendingWriter.selector);
+        store.acceptWriter();
+        assertEq(store.writer(), address(this));
+    }
+
+    function test_RevertWhen_NotPendingWriterAccepts() public {
+        store.transferWriter(other);
+        vm.prank(address(0xBAD));
+        vm.expectRevert(RecordStore.NotPendingWriter.selector);
+        store.acceptWriter();
+        // Nobody can accept when there is no proposal (pendingWriter is address(0)).
+        RecordStore fresh = new RecordStore();
+        vm.prank(address(0xBAD));
+        vm.expectRevert(RecordStore.NotPendingWriter.selector);
+        fresh.acceptWriter();
+    }
+
+    function test_RevertWhen_NotWriterProposes() public {
+        vm.prank(other);
+        vm.expectRevert(RecordStore.NotWriter.selector);
+        store.transferWriter(other);
     }
 
     function test_UnknownRecordDoesNotExist() public view {
