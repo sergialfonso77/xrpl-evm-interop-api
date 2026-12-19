@@ -1,5 +1,8 @@
-/** Chains supported by the API. */
-export type ChainName = "xrpl" | "evm";
+/**
+ * Name of a chain of the API, as registered with its adapter (NFR2). The chains of the
+ * prototype are "xrpl" and "evm"; the names accepted are the ones of the registry.
+ */
+export type ChainName = string;
 
 /** Reference to a transaction on one chain. */
 export interface TxRef {

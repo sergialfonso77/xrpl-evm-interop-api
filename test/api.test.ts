@@ -7,6 +7,7 @@ import { RecordService } from "../src/service.js";
 import { sha256Hex } from "../src/domain/hash.js";
 import { fakeEvm, fakeXrpl } from "./helpers.js";
 import { signRequest } from "../src/http/signing.js";
+import type { ChainAdapter } from "../src/adapters/chain.js";
 
 const CLIENT = { id: "test-client", secret: "test-secret-0123456789" };
 
@@ -14,7 +15,7 @@ function setup(opts: { xrpl?: ReturnType<typeof fakeXrpl>; evm?: ReturnType<type
   const db = openDb(":memory:");
   const xrpl = opts.xrpl ?? fakeXrpl();
   const evm = opts.evm ?? fakeEvm();
-  const service = new RecordService(xrpl, evm, new RecordRepository(db), { lowBalance: { xrpl: 20, evm: 1 } });
+  const service = new RecordService({ chains: [xrpl, evm], crossChain: { content: "evm", anchor: "xrpl" } }, new RecordRepository(db), { lowBalance: { xrpl: 20, evm: 1 } });
   const logs: Array<Record<string, unknown>> = [];
   const app = createApp({ service, db, security: { clients: [CLIENT], maxAgeSeconds: 300, ratePerMinute: opts.rate ?? 30, now: opts.now }, log: (e) => logs.push(e) });
   return { app, service, xrpl, evm, db, logs };
@@ -312,6 +313,76 @@ describe("log of the operations and error messages (SR6, T5, T6)", () => {
     const res = await post(app, "/records/cross-chain", { payload: "x" });
     expect(res.status).toBe(202);
     expect(res.body.lastError).toBe("The anchor could not be written yet; it will be retried");
+  });
+});
+
+describe("registry of the chains (NFR2)", () => {
+  /** A third chain, simulated, with nothing else changed in the API. */
+  function otherChain() {
+    const records = new Map<string, string>();
+    let n = 0;
+    const adapter: ChainAdapter = {
+      name: "other",
+      async store(id, payload) {
+        records.set(id, payload);
+        return { chain: "other", txHash: `other-tx-${++n}`, position: n };
+      },
+      async get(id, ref) {
+        const payload = records.get(id);
+        return payload === undefined ? null : { payload, ref };
+      },
+      async status() {
+        return { chain: "other", connected: true, latest: n, balance: "0.5" };
+      },
+    };
+    return adapter;
+  }
+
+  function setupWithOther() {
+    const db = openDb(":memory:");
+    const xrpl = fakeXrpl();
+    const evm = fakeEvm();
+    const service = new RecordService({ chains: [xrpl, evm, otherChain()], crossChain: { content: "evm", anchor: "xrpl" } }, new RecordRepository(db), {
+      lowBalance: { xrpl: 20, evm: 1, other: 1 },
+    });
+    const app = createApp({ service, db, security: { clients: [CLIENT], maxAgeSeconds: 300, ratePerMinute: 30 }, log: () => {} });
+    return { app, service };
+  }
+
+  it("serves a third chain registered with its adapter, with no other change", async () => {
+    const { app } = setupWithOther();
+    const created = await post(app, "/records", { chain: "other", payload: "hello" });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ chain: "other", ref: { chain: "other", txHash: "other-tx-1" } });
+    const read = await get(app, `/records/other/${created.body.id}`);
+    expect(read.status).toBe(200);
+    expect(read.body).toMatchObject({ chain: "other", payload: "hello", ref: { txHash: "other-tx-1" } });
+    const status = await request(app).get("/status");
+    expect(status.body.chains.map((c: { chain: string }) => c.chain)).toEqual(["xrpl", "evm", "other"]);
+    expect(status.body.warnings).toContain("Low balance on other: 0.5 XRP (warning threshold 1 XRP)");
+    // The cross-chain operation does not change.
+    expect((await post(app, "/records/cross-chain", { payload: "x" })).status).toBe(201);
+  });
+
+  it("rejects a chain that is not registered", async () => {
+    const { app } = setup();
+    const res = await post(app, "/records", { chain: "other", payload: "x" });
+    expect(res.status).toBe(400);
+    expect(res.body.error.message).toBe('Body must be {"chain": "xrpl" | "evm", "payload": string}');
+    const read = await get(app, "/records/other/11111111-1111-4111-8111-111111111111");
+    expect(read.status).toBe(400);
+    expect(read.body.error.message).toBe("Chain must be xrpl or evm and the identifier a UUID");
+  });
+
+  it("checks the registry when the API starts", () => {
+    const repo = new RecordRepository(openDb(":memory:"));
+    const opts = { lowBalance: {} };
+    const evm = fakeEvm();
+    const xrpl = fakeXrpl();
+    expect(() => new RecordService({ chains: [xrpl, evm, evm], crossChain: { content: "evm", anchor: "xrpl" } }, repo, opts)).toThrow(/twice/);
+    expect(() => new RecordService({ chains: [xrpl], crossChain: { content: "evm", anchor: "xrpl" } }, repo, opts)).toThrow(/not registered/);
+    expect(() => new RecordService({ chains: [xrpl, evm], crossChain: { content: "xrpl", anchor: "evm" } }, repo, opts)).toThrow(/cannot keep anchors/);
+    expect(() => new RecordService({ chains: [xrpl, { ...otherChain(), name: "cross-chain" }], crossChain: { content: "xrpl", anchor: "xrpl" } }, repo, opts)).toThrow(/Invalid chain name/);
   });
 });
 

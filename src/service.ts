@@ -53,29 +53,73 @@ export interface VerifyResult {
   evm: TxRef;
 }
 
+/**
+ * Chains of the API (NFR2). Each adapter is registered by its name, which is the name used in
+ * the routes (/records/<name>/<id>). Adding a chain for single-chain records only needs its
+ * adapter in this list. The cross-chain operation uses two of them by role: the chain that keeps
+ * the content (an EVM chain, because the anchor carries its chain identifier and contract) and
+ * the chain that keeps the anchor (it must implement AnchorChain).
+ */
+export interface ChainRegistry {
+  chains: ChainAdapter[];
+  crossChain: { content: ChainName; anchor: ChainName };
+}
+
 export interface ServiceOptions {
-  /** Balances below these values produce a warning in the status (SR13), in XRP. */
-  lowBalance: { xrpl: number; evm: number };
+  /** Balances below these values produce a warning in the status (SR13), in XRP, by chain name. */
+  lowBalance: Record<ChainName, number>;
   /** Minutes without changes after which an operation in an intermediate state is resumed (default 10). */
   interruptedAfterMinutes?: number;
 }
 
 /**
  * Logic of the API, independent of HTTP (Section 3.2.1, core service). The chains are only
- * used through their adapters, so a new chain only needs a new adapter (NFR2).
+ * used through their adapters, taken from the registry of the chains (NFR2).
  */
 export class RecordService {
   private retrying = false;
+  private readonly chains = new Map<ChainName, ChainAdapter>();
+  /** Chain that keeps the content of the cross-chain records. */
+  private readonly content: ChainAdapter;
+  /** Chain that keeps the anchors of the cross-chain records. */
+  private readonly anchors: AnchorChain;
 
   constructor(
-    private readonly xrpl: AnchorChain,
-    private readonly evm: ChainAdapter,
+    registry: ChainRegistry,
     private readonly repo: RecordRepository,
     private readonly opts: ServiceOptions,
-  ) {}
+  ) {
+    for (const a of registry.chains) {
+      if (!/^[a-z0-9-]+$/.test(a.name) || a.name === "cross-chain") throw new Error(`Invalid chain name: ${a.name}`);
+      if (this.chains.has(a.name)) throw new Error(`Chain registered twice: ${a.name}`);
+      this.chains.set(a.name, a);
+    }
+    const role = (name: ChainName, what: string) => {
+      const a = this.chains.get(name);
+      if (!a) throw new Error(`The ${what} chain of the cross-chain operation (${name}) is not registered`);
+      return a;
+    };
+    this.content = role(registry.crossChain.content, "content");
+    const anchors = role(registry.crossChain.anchor, "anchor") as AnchorChain;
+    if (typeof anchors.anchor !== "function" || typeof anchors.getAnchor !== "function") {
+      throw new Error(`The chain ${anchors.name} cannot keep anchors`);
+    }
+    this.anchors = anchors;
+  }
+
+  /** Names of the registered chains, used by the HTTP layer to validate the requests. */
+  chainNames(): ChainName[] {
+    return [...this.chains.keys()];
+  }
+
+  hasChain(name: string): boolean {
+    return this.chains.has(name);
+  }
 
   private adapter(chain: ChainName): ChainAdapter {
-    return chain === "xrpl" ? this.xrpl : this.evm;
+    const a = this.chains.get(chain);
+    if (!a) throw new NotFoundError(`Unknown chain ${chain}`);
+    return a;
   }
 
   /** Stores a record on one chain (FR1, FR2, FR4). */
@@ -110,7 +154,7 @@ export class RecordService {
     let evmRef: TxRef;
     try {
       // The adapter returns only when the transaction is final and its event has been checked (SR8, SR9).
-      evmRef = await this.call("evm", () => this.evm.store(id, payload));
+      evmRef = await this.call(this.content.name, () => this.content.store(id, payload));
     } catch (e) {
       this.repo.update(id, { state: "failed", lastError: e instanceof Error ? e.message : String(e) });
       throw e;
@@ -124,7 +168,7 @@ export class RecordService {
 
   private async writeAnchor(id: string, contentHash: string, evmRef: TxRef): Promise<void> {
     try {
-      const anchorRef = await this.xrpl.anchor({
+      const anchorRef = await this.anchors.anchor({
         hash: contentHash,
         id,
         evmChainId: evmRef.chainId!,
@@ -150,10 +194,10 @@ export class RecordService {
     try {
       await this.resumeInterrupted();
       for (const row of this.repo.pendingAnchors()) {
-        const evmRef = row.refs.find((r) => r.chain === "evm");
+        const evmRef = row.refs.find((r) => r.chain === this.content.name);
         if (!evmRef) continue;
         try {
-          const existing = await this.xrpl.getAnchor(row.id);
+          const existing = await this.anchors.getAnchor(row.id);
           if (existing) {
             this.repo.update(row.id, { state: "anchored", addRef: existing.ref, lastError: null });
             this.repo.update(row.id, { state: "completed" });
@@ -185,11 +229,11 @@ export class RecordService {
           this.repo.update(row.id, { state: "completed" });
           continue;
         }
-        let evmRef = row.refs.find((r) => r.chain === "evm");
+        let evmRef = row.refs.find((r) => r.chain === this.content.name);
         if (!evmRef) {
           let found: Awaited<ReturnType<ChainAdapter["get"]>>;
           try {
-            found = await this.evm.get(row.id);
+            found = await this.content.get(row.id);
           } catch (e) {
             // The record is on the EVM chain, but it cannot be checked against its event (T24):
             // retrying does not help, so the operation fails. Other errors are retried below.
@@ -221,9 +265,9 @@ export class RecordService {
     const row = this.repo.get(id);
     if (!row || row.chain !== "cross-chain") throw new NotFoundError(`Cross-chain record ${id} not found`);
     const result = this.crossChainResult(id);
-    const evmRef = row.refs.find((r) => r.chain === "evm");
+    const evmRef = row.refs.find((r) => r.chain === this.content.name);
     if (evmRef) {
-      const found = await this.call("evm", () => this.evm.get(id, evmRef));
+      const found = await this.call(this.content.name, () => this.content.get(id, evmRef));
       if (found) result.payload = found.payload;
     }
     return result;
@@ -244,13 +288,13 @@ export class RecordService {
    */
   async verify(id: string): Promise<VerifyResult> {
     const row = this.repo.get(id);
-    const anchorRef = row?.refs.find((r) => r.chain === "xrpl");
-    const anchor = await this.call("xrpl", () => this.xrpl.getAnchor(id, anchorRef));
+    const anchorRef = row?.refs.find((r) => r.chain === this.anchors.name);
+    const anchor = await this.call(this.anchors.name, () => this.anchors.getAnchor(id, anchorRef));
     if (!anchor) {
       throw new NotFoundError(row?.state === "pending_anchor" ? `The anchor of ${id} is still pending` : `No anchor found for ${id}`);
     }
     const evmRef: TxRef = {
-      chain: "evm",
+      chain: this.content.name,
       txHash: anchor.data.evmTx,
       position: 0,
       chainId: anchor.data.evmChainId,
@@ -258,26 +302,26 @@ export class RecordService {
     };
     const base = { id, anchoredHash: anchor.data.hash, anchor: anchor.ref, evm: evmRef };
     try {
-      const found = await this.evm.get(id, evmRef);
+      const found = await this.content.get(id, evmRef);
       if (!found) return { ...base, valid: false, reason: "The record does not exist in the contract given by the anchor" };
       const storedHash = sha256Hex(found.payload);
       const valid = storedHash === anchor.data.hash;
       return { ...base, evm: found.ref ?? evmRef, storedHash, valid, ...(valid ? {} : { reason: "The hash of the record does not match the anchored hash" }) };
     } catch (e) {
       if (e instanceof IntegrityError) return { ...base, valid: false, reason: e.message };
-      throw new ChainError("evm", e);
+      throw new ChainError(this.content.name, e);
     }
   }
 
   /** Status of the API and of each chain, with a warning when a balance is low (FR7, SR13). */
   async status(): Promise<{ chains: ChainStatus[]; warnings: string[] }> {
     const chains = await Promise.all(
-      [this.xrpl, this.evm].map((a) => a.status().catch((e: unknown) => ({ chain: a.name, connected: false, error: String(e) }) as ChainStatus)),
+      [...this.chains.values()].map((a) => a.status().catch((e: unknown) => ({ chain: a.name, connected: false, error: String(e) }) as ChainStatus)),
     );
     const warnings: string[] = [];
     for (const c of chains) {
       const min = this.opts.lowBalance[c.chain];
-      if (c.connected && c.balance !== undefined && Number(c.balance) < min) {
+      if (min !== undefined && c.connected && c.balance !== undefined && Number(c.balance) < min) {
         warnings.push(`Low balance on ${c.chain}: ${c.balance} XRP (warning threshold ${min} XRP)`);
       }
     }

@@ -35,7 +35,9 @@ const evm = new EvmAdapter({
   witnessUrls: config.EVM_WITNESS_URLS,
 });
 
-const service = new RecordService(xrpl, evm, new RecordRepository(db), {
+// Registry of the chains (NFR2): a new chain is added here with its adapter. The cross-chain
+// operation keeps the content on the EVM chain and the anchor on the XRP Ledger.
+const service = new RecordService({ chains: [xrpl, evm], crossChain: { content: "evm", anchor: "xrpl" } }, new RecordRepository(db), {
   lowBalance: { xrpl: config.XRPL_LOW_BALANCE, evm: config.EVM_LOW_BALANCE },
 });
 const app = createApp({

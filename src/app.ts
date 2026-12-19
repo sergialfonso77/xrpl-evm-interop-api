@@ -22,9 +22,8 @@ function audit(res: Response, result: { id?: string; chain?: string; ref?: { txH
   res.locals.audit = { recordId: result.id, chain: result.chain, ...(result.state ? { state: result.state } : {}), ...(txs.length ? { txs } : {}) };
 }
 
-const storeBody = z.object({ chain: z.enum(["xrpl", "evm"]), payload: z.string().min(1) }).strict();
+const storeBody = z.object({ chain: z.string(), payload: z.string().min(1) }).strict();
 const crossBody = z.object({ payload: z.string().min(1) }).strict();
-const chainParam = z.enum(["xrpl", "evm"]);
 // Identifiers are UUIDs; they are compared in lower case, as the API generates them.
 const idParam = z.string().uuid().transform((s) => s.toLowerCase());
 
@@ -34,6 +33,9 @@ const route = (fn: (req: Request, res: Response) => Promise<void>) => (req: Requ
 /** Express application: REST interface of the API (Section 3.2.3, Table of the interface). */
 export function createApp(deps: AppDeps): Express {
   const { service } = deps;
+  // The chains accepted in the requests are the ones of the registry of the service (NFR2).
+  const names = service.chainNames();
+  const chainList = names.map((n) => `"${n}"`).join(" | ");
   const log = deps.log ?? createLogger();
   const { identify, verifySignature, protectWrite } = createSecurity(deps.db, deps.security);
   const app = express();
@@ -131,7 +133,7 @@ export function createApp(deps: AppDeps): Express {
     protectWrite,
     route(async (req, res) => {
       const body = storeBody.safeParse(req.body);
-      if (!body.success) return sendError(res, 400, "bad_request", "Body must be {\"chain\": \"xrpl\" | \"evm\", \"payload\": string}");
+      if (!body.success || !service.hasChain(body.data.chain)) return sendError(res, 400, "bad_request", `Body must be {"chain": ${chainList}, "payload": string}`);
       const result = await service.store(body.data.chain, body.data.payload);
       audit(res, result);
       res.status(201).json(result);
@@ -141,10 +143,10 @@ export function createApp(deps: AppDeps): Express {
   app.get(
     "/records/:chain/:id",
     route(async (req, res) => {
-      const chain = chainParam.safeParse(req.params.chain);
+      const chain = req.params.chain;
       const id = idParam.safeParse(req.params.id);
-      if (!chain.success || !id.success) return sendError(res, 400, "bad_request", "Chain must be xrpl or evm and the identifier a UUID");
-      const result = await service.get(chain.data, id.data);
+      if (!service.hasChain(chain) || !id.success) return sendError(res, 400, "bad_request", `Chain must be ${names.join(" or ")} and the identifier a UUID`);
+      const result = await service.get(chain, id.data);
       audit(res, result);
       res.status(200).json(result);
     }),

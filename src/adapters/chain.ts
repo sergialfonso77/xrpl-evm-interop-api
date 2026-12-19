@@ -16,7 +16,9 @@ export interface ChainStatus {
 
 /**
  * Common interface implemented by every chain adapter (Adapter pattern, NFR2).
- * The code that talks to each chain is in a class that implements this interface.
+ * The code that talks to each chain is in a class that implements this interface. A new chain
+ * needs a new class and one line in the registry of the chains (src/index.ts); the routes,
+ * the status and the local store take its name from the registry.
  */
 export interface ChainAdapter {
   readonly name: ChainName;

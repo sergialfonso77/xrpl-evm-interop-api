@@ -188,6 +188,21 @@ API ignore anything written by other accounts or contracts.
 The local networks create new accounts every time they start, so their addresses are not published. The API prints
 its addresses when it starts.
 
+## Adding a chain (NFR2)
+
+Each chain is an adapter that implements `ChainAdapter` (`src/adapters/chain.ts`). The chains are registered by name in
+`src/index.ts`:
+
+```ts
+new RecordService({ chains: [xrpl, evm], crossChain: { content: "evm", anchor: "xrpl" } }, repo, opts);
+```
+
+A new chain only needs its adapter in `chains`: `POST /records` and `GET /records/<name>/<id>` accept its name, and
+`/status` shows it (a low-balance threshold can be given in `lowBalance`). It does not need a role. The roles only say
+which chains the cross-chain operation uses: the content chain must be an EVM chain (the anchor carries its chain
+identifier and contract) and the anchor chain must implement `AnchorChain`. Tested with a simulated third chain in
+`test/api.test.ts`.
+
 ## Key rotation (SR10)
 
 The API uses one key for each chain (`XRPL_SEED` and `EVM_PRIVATE_KEY`), and each account only needs a small
